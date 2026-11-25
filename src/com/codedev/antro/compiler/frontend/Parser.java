@@ -14,6 +14,8 @@ import static com.codedev.antro.compiler.frontend.lexer.TokenType.*;
 import com.codedev.antro.compiler.frontend.contracts.concerns.ParseException;
 import com.codedev.antro.compiler.frontend.contracts.concerns.UnexpectedEndOfInputException;
 
+import com.codedev.antro.compiler.frontend.helpers.NoticeConsoleLogger;
+
 /*
  * Antro Compiler Project
  * https://www.coolcodes.io/antro
@@ -702,10 +704,10 @@ public class Parser {
             break;
         }
 
-        // @NOTE: Need more thought around this since every (.antro) source file doesn't require an entry point
-        // @INFO: The code generator itself is required to check for the existence of at least one entry point
-    
+        
         // if (!found_EntryPoint) {
+        //     // @NOTE: Need more thought around this since every (.antro) source file doesn't require an entry point
+        //     // @INFO: The code generator itself is required to check for the existence of at least one entry point
         //     _exceptions.add(
         //         error(
         //             peek(),
@@ -1260,7 +1262,7 @@ public class Parser {
                     );
                 }
                 
-                prefix = new Literal(literalToken.getImage());
+                prefix = new Literal(literalToken.getImage(), ".str");
                 
                 if (matchAny(COMMA)) {
                     advance(); // @HINT: consume the `COMMA` token an discard it
@@ -1318,28 +1320,47 @@ public class Parser {
                 );
             }
             Object value = null;
-            switch (literalToken.getType()) {
-                case INT_LITERAL:
-                    value = Integer.parseInt(literalToken.getImage());
-                break;
-                case FLOAT_LITERAL:
-                    value = Double.parseDouble(literalToken.getImage());
-                break;
-                case STRING:
-                case FORMATTED_STRING:
-                    value = literalToken.getImage();
-                break;
-                case BOOLEAN:
-                    value = Boolean.parseBoolean(literalToken.getImage());
-                break;
-                default:
-                    value = literalToken.getImage();
-                    if (value === 'null') {
-                        value = null;
-                    }
-                break;
+            String format = ".any";
+
+            try {
+                switch (literalToken.getType()) {
+                    case INT_LITERAL:
+                        value = Integer.parseInt(literalToken.getImage());
+                        format = ".int";
+                    break;
+                    case DOUBLE_LITERAL:
+                        value = Double.parseDouble(literalToken.getImage());
+                        format = ".double";
+                    break;
+                    case FLOAT_LITERAL:
+                        value = Float.parseFloat(literalToken.getImage());
+                        format = ".float";
+                    break;
+                    case LONG_LITERAL:
+                        value = Long.parseLong(literalToken.getImage());
+                        format = ".long";
+                    case STRING:
+                    case FORMATTED_STRING:
+                        value = literalToken.getImage();
+                        format = ".str";
+                    break;
+                    case BOOLEAN:
+                        value = Boolean.parseBoolean(literalToken.getImage());
+                        format = ".bool";
+                    break;
+                    default:
+                        value = literalToken.getImage();
+                        if (value === 'null') {
+                            value = null;
+                        }
+                    break;
+                }
+            } catch (NumberFormatException ex) {
+                value = null;
+                format = ".nil";
             }
-            return new Literal(value);
+
+            return new Literal(value, format);
         }
 
         if (matchAny(IDENTIFIER)) {
@@ -1414,6 +1435,10 @@ public class Parser {
             while (nextToken == null || tokenQueue.isAtCapacity()) {
                 Thread.sleep(100);
                 if (CURR_WAIT_CYCLE >= MAX_WAIT_CYCLE) {
+                    NoticeConsoleLogger.logMessage(
+                        "PARSER",
+                        "advance(...) queue seems to be empty or tokenizer has halted"
+                    );
                     break;
                 }
                 nextToken = tokenQueue.pullNextToken();

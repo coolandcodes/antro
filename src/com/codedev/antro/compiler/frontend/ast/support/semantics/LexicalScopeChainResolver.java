@@ -6,6 +6,16 @@ import com.codedev.antro.compiler.frontend.ast.support.Symbol;
 
 import com.codedev.antro.compiler.frontend.ast.rules.*;
 
+/*
+ * Antro Compiler Project
+ * https://www.coolcodes.io/antro
+ * Copyright (c) 2014-2027 Ifeora Okechukwu
+ * Licensed under the MIT license. See 'LICENSE' for details.
+ */
+
+/**
+ * 
+ */
 public final class LexicalScopeChainResolver implements Expr.Visitor<Void>, Stmt.Visitor<Void> {
 
     private LexicalScope current = new LexicalScopeChain(null);

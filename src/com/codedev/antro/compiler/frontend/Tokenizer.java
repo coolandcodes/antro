@@ -171,6 +171,7 @@ public class Tokenizer {
      * @throws Exception
      */
     public final void UNSAFE_tokenize () throws Exception {
+        // @FIXME: `Throwable primaryException = null;` uncomment later for #TODO below
         /**!
             @INFO:
 
@@ -195,29 +196,48 @@ public class Tokenizer {
                             "TOKENIZER",
                             "token image truncated prematurely"
                         );
-                        error("Token image truncated prematurely");
+                        error("lexer `Token` image truncated prematurely");
                     }
                     break;
                 }
-                scanNextByte(advance());
+
+                if (Thread.currentThread().isInterrupted()) {
+                    NoticeConsoleLogger.logMessage(
+                        "TOKENIZER",
+                        "lexer shutting down prematurely upon interrupt"
+                    );
+                    error("lexer shutting down; reason: queue may be stuck or parser has been halted by an error");
+                }
+
+                scanNextBytes(advance());
             }
             return;
+
+            /* @TODO: 
+            
+               Add catch blocks on both outer and inner `try` (in `finally` block below) 
+               so exceptions are not lost: use `primaryException.addSuppressed(Throwable t);` 
+            */
         } finally {
-            /* @HINT: Whether or not an error is thrown; emit an `EOF` token */
-            emit(
-                new Token(TokenType.EOF, String.valueOf('\0'), line, column)
-            );
 
-            /* @HINT: Manual cleanup as Java doesn't support destructors */
-            this.reader = null;
-            this.tokenQueue = null;
-            this.multiCharScanBuffer = null;
-            this.multiCharScanActive = false;
+            try {
+                /* @HINT: Whether or not an error is thrown; emit an `EOF` token */
+                /* @INFO: This is also used to halt the parser */
+                emit(
+                    new Token(TokenType.EOF, String.valueOf('\0'), line, column)
+                );
+            } finally {
+                /* @HINT: Manual cleanup as Java doesn't support destructors */
+                this.reader = null;
+                this.tokenQueue = null;
+                this.multiCharScanBuffer = null;
+                this.multiCharScanActive = false;
 
-            this.buffer = null;
-            this.bufferPos = 0;
-            this.line = 1;
-            this.column = 0;
+                this.buffer = null;
+                this.bufferPos = 0;
+                this.line = 1;
+                this.column = 0;
+            }
         }
     }
 
@@ -650,6 +670,8 @@ public class Tokenizer {
                         emit(simple(nextChar, TokenType.TYPE_DBL));
                     } else if (text.equals(new String(".float"))) {
                         emit(simple(nextChar, TokenType.TYPE_FLT));
+                    } else if (text.equals(new String(".long"))) {
+                        emit(simple(nextChar, TokenType.TYPE_LONG));
                     } else if (text.equals(new String(".any"))) {
                         emit(simple(nextChar, TokenType.TYPE_ANY));
                     } else if (text.equals(new String(".anynumber"))) {
@@ -753,7 +775,8 @@ public class Tokenizer {
         multiCharScanBuffer.append(first);
 
         boolean isHex = false;
-        boolean isFloat = false;
+        boolean hasDecimal = false;
+        boolean hasExponent = false;
 
         if (first == '0' && peek() == 'x') {
             multiCharScanBuffer.append(advance());
@@ -773,11 +796,12 @@ public class Tokenizer {
         while (isDigit(peek())) multiCharScanBuffer.append(advance());
 
         if (peek() == '.') {
-            isFloat = true;
+            hasDecimal = true;
             advance();
             while (isDigit(peek())) multiCharScanBuffer.append(advance());
 
             if (peek() == 'e' || peek() == 'E') {
+                hasExponent = true;
                 multiCharScanBuffer.append(advance());
                 if (peek() == '+' || peek() == '-') multiCharScanBuffer.append(advance());
                 while (isDigit(peek())) multiCharScanBuffer.append(advance());
@@ -790,8 +814,28 @@ public class Tokenizer {
             multiCharScanBuffer.length()
         );
 
+        if (hasDecimal || hasExponent) {
+            emit(new Token(
+                TokenType.DOUBLE_LITERAL,
+                text,
+                line,
+                col
+            ));
+            return;
+        }
+
+        if (!hasDecimal && !hasExponent) {
+            emit(new Token(
+                TokenType.LONG_LITERAL,
+                text,
+                line,
+                col
+            ));
+            return;
+        }
+
         emit(new Token(
-            isFloat ? TokenType.FLOAT_LITERAL : TokenType.INT_LITERAL,
+            hasDecimal && !hasExponent ? TokenType.FLOAT_LITERAL : TokenType.INT_LITERAL,
             text,
             line,
             col
@@ -1033,22 +1077,24 @@ public class Tokenizer {
         if (multiCharScanActive) {
             multiCharScanActive = false;
         }
-
         
         try {
-            while (true) {
+            while (!tokenQueue.isAtCapacity()) {
                 try {
                     if (token.getType() != TokenType.UNKNOWN) {
-                        tokenQueue.pushNextToken(token);
+                        if(!tokenQueue.pushNextToken(token)) {
+                            /* @HINT: Token was not queued; so, hard fail! */
+                            error("Unexpected issue with queuing token: '"+token.getImage()+"'");
+                        }
                     } else {
                         error("Unexpected token image: '"+token.getImage()+"'");
                     }
                     interrupted = false;
-                    return;
+                    break;
                 } catch (InterruptedException ex) {
                     NoticeConsoleLogger.logMessage(
                         "TOKENIZER",
-                        "thread running interrupted with message: " + ex.getMessage()
+                        "thread running lexer interrupted with message: " + ex.getMessage()
                     );
                     
                     /* 
@@ -1058,6 +1104,7 @@ public class Tokenizer {
                         restoring the interrupted status to later.
                     */
                     interrupted = true;
+                    break;
                 }
             }
         } finally {

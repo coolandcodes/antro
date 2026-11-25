@@ -11,6 +11,7 @@ import java.io.IOException;
   *
   * @author Ifeora Okechukwu
   * @version 0.0.1
+  * 
   */
 
  
@@ -28,7 +29,7 @@ public class TokenizerDemo {
                
                     Tokenizer tokenizer = new Tokenizer(reader, sharedQueue);
                
-                    tokenizer.tokenize();
+                    tokenizer.FATAL_tokenize();
                
                } catch (LexisException e) {
                     errorCaught = true;

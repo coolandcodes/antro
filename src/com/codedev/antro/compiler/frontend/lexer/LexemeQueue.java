@@ -17,12 +17,12 @@ import com.codedev.antro.compiler.frontend.helpers.NoticeConsoleLogger;
  */
 
 /**
- * A idle-wait blocking queue that coordinates the transfer of tokens
+ * An idle-wait blocking queue that coordinates the transfer of tokens
  * from a producer (i.e. Tokenizer) to a consumer (i.e. Parser) in a 
  * thread-safe way while dealing with back-pressure and synchronization.
  */
 public class LexemeQueue {
-    private boolean ALL_TOKENS_QUEUED;
+    private volatile boolean ALL_TOKENS_QUEUED;
     // Stores a history of the last 5 tokens processed (optional diagnostic use)
     private final List<Token> tokensHistoryList;
     // The thread-safe conduit between `Tokenizer` and `Parser`
@@ -32,7 +32,7 @@ public class LexemeQueue {
     // The head index of the history of the last 5 tokens processed
     private final int tokensHistoryList_HeadIndex = 0;
 
-    private int lastSeenLineNumber = 0;
+    private volatile int lastSeenLineNumber = 0;
 
     // @INFO: Default constructor (Arity = 0)
     public LexemeQueue() {
@@ -48,16 +48,63 @@ public class LexemeQueue {
     }
 
     /**
+     * Called by the lexer thread after all said and done; guarantees the parser sees EOF.
+    */
+    public final void signalEndOfStream() throws InterruptedException {
+        if (!ALL_TOKENS_QUEUED) {
+            tokenQueue.put(new Token(TokenType.EOF, "\0", lastSeenLineNumber + 1, 1));
+            ALL_TOKENS_QUEUED = true;
+        }
+    }
+
+    /**
      * Adds a token to the end of the queue. 
      * Called by the Tokenizer (thread).
      */
     public final boolean pushNextToken(Token token) throws InterruptedException {
         if (token == null) return false;
-        if (isEOFToken(token)) {
+
+        int PUSH_MAX_ATTEMPTS = 5; // 5 x 120ms = ~600ms before giving up
+        long PUSH_ATTEMPT_TIMEOUT_MS = 120;
+        boolean enqueued = false;
+        boolean isEOF = isEOFToken(token);
+
+        if (isEOF) {
+            /* @HINT: Must not be lost. Blocks until there is room or the thread is interrupted. */
+            tokenQueue.put(token);
+            enqueued = true;
+        } else {
+            for (int attempt = 1; attempt <= PUSH_MAX_ATTEMPTS; attempt++) {
+                if (tokenQueue.offer(token, PUSH_ATTEMPT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
+                    enqueued = true;
+                    break;
+                }
+                /* @HINT: Queue still full: loop and retry. */
+                /* @INFO: Whenever the lexer thread is interrupted, this retry loop gets cancelled cleanly. */
+            }
+        }
+
+        if (!enqueued) {
+            NoticeConsoleLogger.logMessage(
+                "LEXEME_QUEUE",
+                "pushNextToken(...) gave up after " + PUSH_MAX_ATTEMPTS
+                    + " attempts; queue full at line " + token.getLineNumber()
+            );
+            return enqueued;
+        }
+
+        /**
+         * @HINT:
+         * 
+         * Update shared state only after the token is really in the queue.
+         * The line number is written before the EOF flag so that a consumer who
+         * sees `ALL_TOKENS_QUEUED == true` also sees the final line number.
+         */
+        lastSeenLineNumber = token.getLineNumber();
+        if (isEOF) {
             ALL_TOKENS_QUEUED = true;
         }
-        lastSeenLineNumber = token.getLineNumber();
-        return tokenQueue.offer(token, 120, TimeUnit.MILLISECONDS);
+        return true;
     }
 
     /**
@@ -98,7 +145,18 @@ public class LexemeQueue {
                 continue;
             }
 
-            if (CURR_IDLE_WAIT_CYCLE >= MAX_IDLE_WAIT_CYCLE || tokenQueue.isEmpty()) {
+            if (CURR_IDLE_WAIT_CYCLE >= MAX_IDLE_WAIT_CYCLE) {
+                NoticeConsoleLogger.logMessage(
+                    "LEXEME_QUEUE",
+                    "peekLookaheadToken(...) gave up after " + MAX_IDLE_WAIT_CYCLE
+                        + " attempts; queue full at line " + lastSeenLineNumber + 1
+                );
+                break;
+            } else if (tokenQueue.isEmpty()) {
+                NoticeConsoleLogger.logMessage(
+                    "LEXEME_QUEUE",
+                    "peekLookaheadToken(...) queue is empty "
+                );
                 break;
             }
             CURR_IDLE_WAIT_CYCLE++;
@@ -109,18 +167,21 @@ public class LexemeQueue {
 
     /**
      * Pulls the next token out entirely. 
-     * If the queue is empty, this will return `null` after trigerring
-     * a scheduling point (i.e. calling `Thread.sleep(...)`).
+     * If the queue is empty, this will return EOF only after trigerring
+     * a scheduling point (i.e. calling `Thread.sleep(...)`) through max cycle.
      */
     public final Token pullNextToken(boolean canIdleWait) throws InterruptedException {
         Token token;
-        int MAX_IDLE_WAIT_CYCLE = 2;
+        int MAX_IDLE_WAIT_CYCLE = 3;
         int CURR_IDLE_WAIT_CYCLE = 0;
+        int PULL_ATTEMPT_TIMEOUT_MS = 150;
 
         if (!lookaheadStack.isEmpty()) {
             token = lookaheadStack.pop();
         } else {
-            token = canIdleWait ? tokenQueue.take() : tokenQueue.poll(150, TimeUnit.MILLISECONDS);
+            token = canIdleWait
+                ? tokenQueue.take()
+                : tokenQueue.poll(PULL_ATTEMPT_TIMEOUT_MS, TimeUnit.MILLISECONDS);
         }
 
         while (token == null && (token = peekLookAheadToken()) == null) {
@@ -130,6 +191,17 @@ public class LexemeQueue {
             }
 
             if (CURR_IDLE_WAIT_CYCLE >= MAX_IDLE_WAIT_CYCLE) {
+                NoticeConsoleLogger.logMessage(
+                    "LEXEME_QUEUE",
+                    "pullNextToken(...) gave up after " + MAX_IDLE_WAIT_CYCLE
+                        + " attempts; queue full at line " + lastSeenLineNumber + 1
+                );
+                break;
+            } else if (tokenQueue.isEmpty()) {
+                NoticeConsoleLogger.logMessage(
+                    "LEXEME_QUEUE",
+                    "pullNextToken(...) queue is empty "
+                );
                 break;
             }
             CURR_IDLE_WAIT_CYCLE++;
@@ -139,11 +211,11 @@ public class LexemeQueue {
             tokensHistoryList.add(token.clone());
 
             if (tokensHistoryList.size() > 5) {
-                tokensHistoryList.get(tokensHistoryList_HeadIndex);
+                tokensHistoryList.remove(tokensHistoryList_HeadIndex);
             }
         }
 
-        return token;
+        return token == null ? new Token(TokenType.EOF, "\0", lastSeenLineNumber + 1, 1) : token;
     }
 
     /**
@@ -166,7 +238,7 @@ public class LexemeQueue {
      * been reached.
      */
     public final boolean isEOFToken(Token token) {
-        if (token == null) return true;
+        if (token == null) return true; /* @HINT: Might be hiding a bug; investigate later */
         return token.getType() == TokenType.EOF;
     }
 

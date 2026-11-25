@@ -5,6 +5,16 @@ import java.util.Map;
 
 import com.codedev.antro.compiler.frontend.ast.support.Symbol;
 
+/*
+ * Antro Compiler Project
+ * https://www.coolcodes.io/antro
+ * Copyright (c) 2014-2027 Ifeora Okechukwu
+ * Licensed under the MIT license. See 'LICENSE' for details.
+ */
+
+/**
+ * 
+ */
 public final class LexicalScopeChain {
 
     private final LexicalScopeChain parent;
