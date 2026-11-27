@@ -247,6 +247,21 @@ public class Parser {
         return set;
     }
 
+    private Stmt parseStatementWithSync() {
+
+        try {
+            return parseStatement();
+
+        } catch (Exception error) {
+
+            /* @TODO: Use `_exceptions` field member o this `Parser` class to collect `error` */
+
+            synchronizeStatement();
+
+            return null; /* @SMELL:  */
+        }
+    }
+
     private Stmt parseExport() throws Exception {
 
         setExpectationForTokenType(COLON, "Expected ':' after `export`");
@@ -433,11 +448,289 @@ public class Parser {
         return new Module(path);
     }
 
+    private boolean isStatementStart(TokenType type) {
+
+        switch (type) {
+
+            case VAR:
+            case DEF:
+
+            case IF:
+            case ELIF:
+            case ELSE:
+
+            case FOR:
+            case WHILE:
+            case DO:
+            case SWITCH:
+
+            case RETN:
+            case BREAK:
+            case CONTINUE:
+
+            case DEFER:
+
+            case REQUIRE:
+            case MODULE:
+            case EXPORT:
+
+            case BEGIN:
+
+                return true;
+
+            default:
+                return false;
+        }
+    }
+
+    private void synchronizeBlock() {
+
+        while (!tokenQueue.isAtEnd()) {
+
+            TokenType type = peek().getType();
+
+            /*
+            * The current block ends here.
+            *
+            * Leave '}' for parseBlock().
+            */
+            if (type == RBRACE) {
+                return;
+            }
+
+            /*
+            * These can indicate that we've crossed a malformed
+            * block boundary.
+            *
+            * Leave them untouched so the appropriate outer parser
+            * can handle them.
+            */
+            if (type == END) {
+                return;
+            }
+
+            /*
+            * Switch case/default labels can terminate the current
+            * case body.
+            */
+            if (type == CASE ||
+                type == DEFAULT) {
+                return;
+            }
+
+            /*
+            * EOF is naturally handled by the loop condition.
+            */
+            advance();
+        }
+    }
+
+    private void synchronizeStatement() throws Exception {
+
+        while (!tokenQueue.isAtEnd()) {
+
+            TokenType type = peek().getType();
+
+            /*
+            * A semicolon marks the end of a statement.
+            *
+            * Consume it because this method is recovering from
+            * an error in the current statement.
+            */
+            if (type == SEMICOLON) {
+                advance();
+                return;
+            }
+
+            /*
+            * We have reached the end of the enclosing block.
+            *
+            * DO NOT consume '}'.
+            */
+            if (type == RBRACE) {
+                return;
+            }
+
+            /*
+            * Switch labels are statement/block boundaries.
+            *
+            * DO NOT consume them.
+            */
+            if (type == CASE ||
+                type == DEFAULT) {
+                return;
+            }
+
+            /*
+            * Main-block termination.
+            */
+            if (type == END) {
+                return;
+            }
+
+            /*
+            * If this looks like the beginning of another statement,
+            * stop before consuming it.
+            */
+            if (isStatementStart(type)) {
+                return;
+            }
+
+            advance();
+        }
+    }
+
+    private void synchronizeExpression() {
+
+        int parentheses = 0;
+        int brackets = 0;
+        int braces = 0;
+
+        while (!tokenQueue.isAtEnd()) {
+
+            TokenType type = peek().getType();
+
+            switch (type) {
+
+                case LPAREN:
+                    parentheses++;
+                    advance();
+                    continue;
+
+                case RPAREN:
+
+                    if (parentheses > 0) {
+                        parentheses--;
+                        advance();
+                        continue;
+                    }
+
+                    /*
+                    * We reached the ')' belonging to the caller.
+                    */
+                    if (brackets == 0 && braces == 0) {
+                        return;
+                    }
+
+                    break;
+
+
+                case LBRACKET:
+                    brackets++;
+                    advance();
+                    continue;
+
+                case RBRACKET:
+
+                    if (brackets > 0) {
+                        brackets--;
+                        advance();
+                        continue;
+                    }
+
+                    if (parentheses == 0 && braces == 0) {
+                        return;
+                    }
+
+                    break;
+
+
+                case LBRACE:
+                    braces++;
+                    advance();
+                    continue;
+
+                case RBRACE:
+
+                    if (braces > 0) {
+                        braces--;
+                        advance();
+                        continue;
+                    }
+
+                    if (parentheses == 0 && brackets == 0) {
+                        return;
+                    }
+
+                    break;
+
+
+                /*
+                * Expression terminators.
+                */
+                case COMMA:
+
+                    if (parentheses == 0 &&
+                        brackets == 0 &&
+                        braces == 0) {
+                        return;
+                    }
+
+                    break;
+
+
+                case SEMICOLON:
+
+                    if (parentheses == 0 &&
+                        brackets == 0 &&
+                        braces == 0) {
+                        return;
+                    }
+
+                    break;
+
+
+                /*
+                * These are boundaries belonging to an outer
+                * grammar production.
+                */
+                case CASE:
+                case DEFAULT:
+                case ELSE:
+                case ELIF:
+                case END:
+
+                    if (parentheses == 0 &&
+                        brackets == 0 &&
+                        braces == 0) {
+                        return;
+                    }
+
+                    break;
+
+                default:
+                    break;
+            }
+
+            /*
+            * Don't swallow the beginning of another statement when
+            * we're already at the outermost nesting level.
+            */
+            if (parentheses == 0 &&
+                brackets == 0 &&
+                braces == 0 &&
+                isStatementStart(type)) {
+
+                return;
+            }
+
+            /* @HINT: discard token */
+            advance();
+        }
+    }
+
     private void synchronize() throws Exception {
 
         Token currentToken = advance();
     
         while (!tokenQueue.isAtEnd()) {
+
+            /* @FIXME: Fix #TODO and uncomment later
+
+            if (currentToken == null) {
+                // @TODO: Throw exception here...
+            }
+            */
     
             if (currentToken.getType() == SEMICOLON) {
                 return;
@@ -487,6 +780,62 @@ public class Parser {
     
             currentToken = advance();
         }
+    }
+
+    private Block recoverBlock() throws Exception {
+
+        List<Stmt> statements = new ArrayList<>();
+
+        while (!tokenQueue.isAtEnd() && !check(RBRACE)) {
+
+            int startPosition = current;
+
+            try {
+
+                Stmt statement = parseStatement();
+
+                if (statement != null) {
+                    statements.add(statement);
+                }
+
+            } catch (Exception error) {
+
+                /* @TODO: Use `_exceptions` field member o this `Parser` class to collect `error` */
+
+                synchronizeStatement();
+
+            }
+
+            /*
+            * Progress guarantee:
+            *
+            * A recovery routine must never leave the parser
+            * permanently positioned at the same token.
+            */
+            if (current == startPosition && !tokenQueue.isAtEnd()
+                    && !check(RBRACE)) {
+
+                advance();
+            }
+        }
+
+        /*
+        * Consume the closing brace if it exists.
+        * Otherwise report an unterminated block.
+        */
+        if (check(RBRACE)) {
+
+            advance();
+
+        } else {
+
+            error(
+                peek(),
+                "Expected '}' before end of source."
+            );
+        }
+
+        return new Block(statements);
     }
 
     private Stmt parseBlock(String owner) throws Exception {
@@ -539,6 +888,21 @@ public class Parser {
         return new Block(statements);
     }
 
+    private Stmt parseBlockWithSync (String owner) throws Exception {
+
+        try {
+            return parseBlock(owner);
+
+        } catch (ParseError error) {
+
+            /* @TODO: Use `_exceptions` field member o this `Parser` class to collect `error` */
+
+            synchronizeBlock();
+
+            return recoverBlock();
+        }
+    }
+
     private MainBlock parseEntryRoot() throws Exception {
 
         setExpectationForTokenType(COLON, "Expected ':' after `main`");
@@ -588,7 +952,8 @@ public class Parser {
 
     public Program parseProgram() throws ParseException {
 
-        List<Exception> _exceptions = new ArrayList<>();
+        List<Exception> _exceptions = new ArrayList<>(); /* @TODO: Make this a field member on this `Parser` class */
+
         List<Require> _requires = new ArrayList<>();
         List<Stmt> _definitions = new ArrayList<>();
 
@@ -1077,6 +1442,21 @@ public class Parser {
         return expr;
     }
 
+    private Expr parseExpressionWithSync(boolean isDelimited) {
+
+        try {
+            return parseExpression(isDelimited);
+
+        } catch (Exception error) {
+
+            /* @TODO: Use `_exceptions` field member o this `Parser` class to collect `error` */
+
+            synchronizeExpression();
+
+            return null; /* @SMELL: */
+        }
+    }
+
     /* ====================================
        EXPRESSIONS (with lowest precedence)
        ==================================== */
@@ -1455,7 +1835,7 @@ public class Parser {
             */
             Thread.currentThread().interrupt();
         } finally {
-            return null;
+            return null; /* @SMELL: Ignore!! */
         }
     }
 

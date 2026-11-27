@@ -15,6 +15,7 @@ import java.io.IOException;
 
 import java.nio.charset.StandardCharsets;
 
+import java.util.StringJoiner;
 import java.util.concurrent.Callable;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -86,7 +87,7 @@ public class Main implements Callable<Integer> {
                 System.err.println("Failed to read the antro source file: " + ioError.getMessage());
             } catch (RuntimeException ex) {
                 lexFailed.set(true);
-                System.err.println("Unexpected lexer failure: " + ex);
+                System.err.println("Unexpected lexer failure: " + ex.getMessage());
             } finally {
                 // @NOTE: `LexemeQueue` instance exposes an idempotent end-of-stream signal
                 // so the parser can never block forever (in an endless loop) even by accident.
@@ -140,8 +141,16 @@ public class Main implements Callable<Integer> {
             return 1;
         }
 
-        if (parseError != null) {
-            System.err.println("Failed to complete syntactic analysis; reason: " + parseError.getMessage());
+        if (parseError != null && ast == null) {
+            StringJoiner joiner = new StringJoiner("\n\r");
+            for (Exception excep: parseError.getExceptions()) {
+                if (excep != null && excep.getMessage() != null) {
+                    joiner.add(excep.getMessage());
+                }
+            }
+            System.err.println(
+                "Failed to complete syntactic analysis; reasons: \n\r\n\r" + parseError.getMessage() + ",\n\r" + joiner.toString()
+            );
             return 1;
         }
 

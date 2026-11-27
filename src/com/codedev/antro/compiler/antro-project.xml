@@ -1,5 +1,5 @@
 <?xml version="1.0" standalone="yes"?>
-<antro parsertype="LL" lookahead="1" parsingmethod="recursive descent" handwritten="true">
+<antro parsertype="LL" lookahead="2" parsingmethod="recursive descent" handwritten="true">
    <language name="Java" package="com.codedev.antro.compiler">
    		
    </language>
