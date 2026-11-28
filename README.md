@@ -15,7 +15,7 @@ The Antro compiler is implemented as a predictive recursive descent parser with 
 >**NOTE**: In the future, the end of the frotend compiler phase will be marked by the following semantic analysis steps depicted in the diagram below (in the order of the arrows seen). Legend: CFG = Control Flow Graph; AST = Abstract Syntax Tree; MIR = Mid-level Intermediate Representation.
 ```
 
-					                Parser
+			                     Parser
                                                 │
           ┌─────────────────────────────────────────────────────────────────────────────────┐
           │                  │                  │                   │                       │
