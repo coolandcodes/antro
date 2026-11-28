@@ -16,18 +16,18 @@ import com.codedev.antro.compiler.frontend.ast.vocabulary.Expr;
  * expression that produces the value to be stored.
  */
 public class Assignment extends Expr {
-    private final Token name;
+    private final Expr target;
     private final Expr value;
 
     /**
      * Constructs a new Assignment expression.
      * 
-     * @param name  The identifier token of the variable on the left-hand side.
+     * @param target  The variable on the left-hand side.
      * @param operator The assignment operator token
      * @param value The expression on the right-hand side of the equals sign.
      */
-    public Assignment(Token name, Token operator, Expr value) {
-        this.name = name;
+    public Assignment(Expr target, Token operator, Expr value) {
+        this.target = target;
         this.operator = operator;
         this.value = value;
     }
@@ -51,8 +51,8 @@ public class Assignment extends Expr {
     /**
      * Returns the name token of the variable being assigned.
      */
-    public final Token getLeft() {
-        return name.clone();
+    public final Expr getLeft() {
+        return target.clone();
     }
 
     /**

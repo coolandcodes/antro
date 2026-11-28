@@ -33,6 +33,10 @@ public class LlvmIRComposser implements AutoCloseable {
         this.builder = LLVMCreateBuilderInContext(context);
     }
 
+    /**
+     * 
+     * 
+     */
     public void generateFrom (Program program) {
         /* @HINT: Lower Antro's `begin: (void) void` entry point to C/LLVM `@main` */
         LLVMTypeRef i32Type = LLVMInt32TypeInContext(context);
@@ -62,6 +66,10 @@ public class LlvmIRComposser implements AutoCloseable {
         }
     }
 
+    /**
+     * 
+     * 
+     */
     private void emitStmt (Stmt stmt) {
         switch (stmt) {
             case Return ret -> {
@@ -71,7 +79,7 @@ public class LlvmIRComposser implements AutoCloseable {
             case Assignment asssigm -> {
                 /* @HINT: Allocate stack slot for `var` local variable */
                 LLVMTypeRef i32Type = LLVMInt32TypeInContext(context);
-                LLVMValueRef alloca = LLVMBuildAlloca(builder, i32Type, asssigm.getLeft().getImage());
+                LLVMValueRef alloca = LLVMBuildAlloca(builder, i32Type, asssigm.getLeft().getIdentifier().getImage());
                 if (asssigm.getRight() != null) {
                     LLVMBuildStore(builder, emitExpr(asssigm.getRight()), alloca);
                 }
@@ -79,6 +87,10 @@ public class LlvmIRComposser implements AutoCloseable {
         }
     }
 
+    /**
+     * 
+     * @throws UnsupportedOperationException
+     */
     private LLVMValueRef emitExpr (Expr expr) {
         LLVMTypeRef i32Type = LLVMInt32TypeInContext(context);
         return switch (expr) {
@@ -109,11 +121,16 @@ public class LlvmIRComposser implements AutoCloseable {
         };
     }
 
+    /**
+     * 
+     * @throws RuntimeException
+     */
     public void verifyAndEmitIR (String outputFilePath) {
         BytePointer error = new BytePointer();
         if (LLVMVerifyModule(module, LLVMPrintMessageAction, error) != 0) {
             String msg = error.getString();
             LLVMDisposeMessage(error);
+            /* @NOTE: `IllegalStateException` inherits from `RuntimeException` */
             throw new IllegalStateException("LLVM module verification failed: "+ msg);
         }
         LLVMDisposeMessage(error);

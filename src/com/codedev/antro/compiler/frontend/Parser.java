@@ -95,7 +95,7 @@ public class Parser {
                 Expr value = null;
 
                 if (matchAny(IDENTIFIER)) {
-                    value = new Variable(advance()); // @HINT: consume the `IDENTIFIER` token and keep it
+                    value = new Variable(advance(), "const"); // @HINT: consume the `IDENTIFIER` token and keep it
                 }
                 
                 if (value == null) {
@@ -1159,7 +1159,7 @@ public class Parser {
 
             if (operator == null) {
                 if (matchAny(COMMA)) {
-                    declarations.add(new Variable(name));
+                    declarations.add(new Variable(name, "var"));
                     continue;
                 }
 
@@ -1168,7 +1168,7 @@ public class Parser {
 
             initializer = parseExpression(false);
 
-            declarations.add(new Assignment(name, operator, initializer));
+            declarations.add(new Assignment(new Variable(name, "var"), operator, initializer));
 
         } while (matchAny(COMMA));
 
@@ -1487,8 +1487,7 @@ public class Parser {
                         "reserved keywords cannot be used for <identifier> where '"+variableToken.getImage()+"' is found"
                     );
                 }
-                expr = new Assignment(variableToken, operatorToken, value);
-                return expr;
+                return new Assignment(expr, operatorToken, value);
             }
 
             ExpressionSubTreePrinter printer = new ExpressionSubTreePrinter();
@@ -1513,7 +1512,7 @@ public class Parser {
                     )
                 );
             }
-            expr = new Binary(expr, operatorToken, right);
+            return new Binary(expr, operatorToken, right);
         }
 
         return expr;
@@ -1752,7 +1751,7 @@ public class Parser {
                     new NullPointerException("Expected <identifier> token where 'nullish' value is found")
                 );
             }
-            return new Variable(identifierToken);
+            return new Variable(identifierToken, "var");
         }
 
         if (matchAny(LPAREN)) {

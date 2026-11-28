@@ -3,9 +3,10 @@ def: MAX 200;
 
 begin: (void)
     var value = call: multiplyByTwo(MAX, 2);
+    call: print(f"value = {value}");
 end;
 
-def: multiplyByTwo(c, d){
+def: multiplyByTwo(c, d) {
     retn c * d;
 }
 

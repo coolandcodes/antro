@@ -17,14 +17,17 @@ import com.codedev.antro.compiler.frontend.ast.vocabulary.Expr;
  */
 public class Variable extends Expr {
     private final Token name;
+    private final String kind;
 
     /**
      * Constructs a new Variable expression.
      * 
      * @param name The identifier token for the variable.
+     * @param kind The kind of identifier ("var" , "const", "static const").
      */
-    public Variable(Token name) {
+    public Variable(Token name, String kind) {
         this.name = name;
+        this.kind = kind;
     }
 
     /**

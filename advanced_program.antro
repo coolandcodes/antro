@@ -3,39 +3,22 @@ module: "advanced_program";
 require: "time.module";
 #require: "regex.module";
 
-def: MAX 500; 
+def: MAX 500;
 
-begin: (void)
-     # testing this program
-     
-     var ty = call: factorUpBy2(MAX);
-     call: print(ty);
-     
-     export: factorUpBy2, getString ;
-end;
 
-# composite[class]: Account(){
-#    data: int amount ;
-#   _data: string acctName ;
-#   
-#   _method: setAmount(c){
-#     .amount = c
-#   }
-# }
-
-def: convertToFactor (boolean c, int d) {
-    var int gb = 23, int kl = 0;
+def: convertToFactor (.bool c, .int d) .int {
+    var gb .int = 23, kl .int = 0;
 
     for(var i = 0; i < gb; i = i + 1){
-      if(c == true){
-        kl += (i * d) + gb;
-      }
+        if(c == true){
+            kl += (i * d) + gb;
+        }
     }
 
     retn kl;
 };
 
-def: factorUpBy2 (int x) {
+def: factorUpBy2 (.int x) .int {
           
     var y, boolean g = true;
           
@@ -50,17 +33,19 @@ def: factorUpBy2 (int x) {
     retn y;
 };
 
-def: getString (int num) {
+def: getStringAtIndex (.int num) .str {
 
    var array = @{"zero", "one", "two", "three"};
    var str = "";
    
    for(var j = 0; j <= num; ++j){
         if(j === num){
-               str = array[j];
-               break;
+            str = array[j];
+            break;
         }
    }
    
    retn str;
 };
+
+export { factorUpBy2, getStringAtIndex };

@@ -1,8 +1,8 @@
 # antro
 
-A compiler project for an experimental programming language called _antro language_ which is still in development. This project is purely educational and full or experimentation (for now) as the language cannot be used for any industry work in its current form. Therefore, the sole aim of this project is to show and teach the skills required of designing computer languages and implementing them. In the future, it can be usec
+A compiler and runtime project for an experimental programming language called _antro language_ which is still in development. This project is purely educational and full or experimentation (for now) as the language cannot be used for any industry work in its current form. Therefore, the sole aim of this project is to show and teach the skills required of designing computer languages and implementing them. In the future, it will have a different approach to problems that currently plaque very popular, mainstream languages like Go, Rust and Zig. _antro_ will feature hybrid architectures for its' type system and memory management system from languages like Zig, Go and Rust. For instance, a modern design for a **Hybrid Borrow Checker** with a prunned [CF graph](https://www.tutorialspoint.com/compiler_design/compiler_design_control_flow_graph.htm) + [SCIP code graph](https://sourcegraph.com/blog/announcing-scip) sidecar is already in the works. Also, _antro_ already spots it's own custom error model (known a **Error Ejection**) based off of Zigs' `try` keyword and Odins' `or_return` syntax semantics. _antro_ has a novel concurrency model based off of [**T.I.N.A**](https://github.com/pmbanugo/tina) which is a thread-per-core isolated shard with bounded limits making use of cooperative scheduling with stackful coroutines that take advantage of automatic cooperative multitasking and compiler-assisted + budget-based yielding (i.e. inserting scheduling points at specific locations within synchronous code so that a shard is never blocked while starving other tasks in the run queue). The most challenging issue out of this model is splitting synchronous execution across multiple event loop ticks on the same shard changes the timing for wall clock accuracy, timing of CPU timing measurements. It would be intresting to write an implementation for all these as part of the compiler and runtime.
 
-The Antro project is implemented as a predictive recursive descent parser with a [lookahead of 2 tokens](https://www.quora.com/What-is-a-%E2%80%9Clookahead-operator%E2%80%9D-in-compiler-designs) (at most) and some backtracking to deal with parts of the grammar that aren't left-factored (... to be fixed).
+The Antro compiler is implemented as a predictive recursive descent parser with a [lookahead of 2 tokens](https://www.quora.com/What-is-a-%E2%80%9Clookahead-operator%E2%80%9D-in-compiler-designs) (at most) and some backtracking to deal with parts of the grammar that aren't left-factored (... to be fixed later on).
 
 > The [**Regular Grammar**](https://github.com/coolandcodes/antro/blob/master/PARSER_ALGOS_AND_GRAMMAR.md#regular-grammar-productions-rgp-for-antro-scripting-language-tokenizer----ebnf) as details for the **Tokenizer** and the  [**Context-Free Grammar**](https://github.com/coolandcodes/antro/blob/master/PARSER_ALGOS_AND_GRAMMAR.md#context-free-grammar-productions-cfgp-for-antro-scripting-language-parser----ebnf) as production rules for the **Parser** (both written in [EBNF](https://en.wikipedia.org/wiki/Extended_Backus%E2%80%93Naur_form) format) as well as other details of the algorithm used to implement the recursive descent strategy of the parser.
 
@@ -15,13 +15,13 @@ The Antro project is implemented as a predictive recursive descent parser with a
 >**NOTE**: In the future, the end of the frotend compiler phase will be marked by the following semantic analysis steps depicted in the diagram below (in the order of the arrows seen). Legend: CFG = Control Flow Graph; AST = Abstract Syntax Tree; MIR = Mid-level Intermediate Representation.
 ```
 
-					                          Parser
+					                Parser
                                                 │
           ┌─────────────────────────────────────────────────────────────────────────────────┐
           │                  │                  │                   │                       │
    Scope Resolver  -->  Type Checker  -->  Safe Return  -->  Definite Assignment  -->  Drop Elaboration
           │                  │                  │                   │                       │
-   Visitor (AST)   Visitor (AST->HIR)    Visitor (CFG->MIR)  Visitor (CFG->MIR)      Visitor (CFG->MIR)
+   Visitor (AST)   Visitor (AST->HIR)    Visitor (BRIL->MIR)  Visitor (CFG->MIR)      Visitor (CFG->MIR)
 ```
 
 For the initial implementation, the `LLVM IR` will be generated/composed directly from the AST from the **Parser**. So, subsequent implementations will involve the steps above as well as SSA (Static-Single Assignment) via `LLVM IR` toolchain (on the backend) to verify and "lint" the source code.
@@ -51,6 +51,8 @@ Finally, every AST node gets a unique sequential ID, generated by an atomic coun
 ## Backend Design
 
 Make use of the [LLVM IR Builder](https://github.com/rwl/ir-builder/) for IR (intermediate representation) generation via a [Java library](https://github.com/pointhi/java-llvm-ir-builder) alongside the **LLVM Module** and **LLVM Context** and then convert the IR to machine code using an `LLVM IR` toolchain.
+
+Finally, `clang` is used to generate native machine code from the `LLVM IR`. Therefore `clang` is a dependency for the _antro_ compiler.
 
 ### What is a Regular Grammar ?
 
@@ -183,9 +185,9 @@ _antro_ does not have multiple return values. This is a very meticulously determ
 _antro_ does support array and object destructuring just like in JavaScript. However, when dealing with object destructuring specifically, bound functions on implementations (`impl`) cannot be destructured out. On the other hand, array destructuring (or list unpacking) works just like it does in JavaScript and Python.
 
 #### Error Handling - Part 1
-The `eject_on` keyword in _antro_ is the equivalent of a [catch block](https://www.geeksforgeeks.org/try-catch-block-in-programming/#what-is-a-catchexcept-block) in other programming languages like C#, Java and JavaScript. _antro_ does not directly use the [try/catch](https://medium.com/@puran.joshi307/how-it-works-try-catch-61e90b18140a) model for error handling. It uses an error to catch other errors that occur higher up on the call stack. In this way, the [try/catch](https://medium.com/@puran.joshi307/how-it-works-try-catch-61e90b18140a) block [is abstracted away](https://github.com/isocroft/runn) from the source-level (hidden from the programmer) and handled by the _antro_ compiler and runtime.
+The `eject_on` keyword in _antro_ is the equivalent of a [catch block](https://www.geeksforgeeks.org/try-catch-block-in-programming/#what-is-a-catchexcept-block) in other programming languages like C#, Java and JavaScript. _antro_ does not directly use the [try/catch](https://medium.com/@puran.joshi307/how-it-works-try-catch-61e90b18140a)-based model for error handling. It ejects an error from the current stack frame to join other errors that occur higher up on the call stack forming a error list that can be evaluated inside a `pause` block (more on this later). In this way, the [try/catch](https://medium.com/@puran.joshi307/how-it-works-try-catch-61e90b18140a) block [is abstracted away](https://github.com/isocroft/runn) from the source-level (hidden from the programmer) and handled by the _antro_ runtime.
 
-The semantics for `eject_on` here is exactly returning immediately from a function once an error is encountered (think `throw` in languages like Java and TypeScript). This is based on a novel error model designed for _antro_ called [Error Ejection](https://isocroft.medium.com/designing-a-novel-ergonomic-error-model-besides-an-exception-based-model-2afa3b97198c).
+The semantics for `eject_on` here is exactly returning immediately (or ejecting) from a function once an error is encountered (think `throw` in languages like Java and TypeScript). This is based on a novel error model designed for _antro_ called [Error Ejection](https://isocroft.medium.com/designing-a-novel-ergonomic-error-model-besides-an-exception-based-model-2afa3b97198c).
 
 #### Error Handling - Part 2
 The  `panic_on` keyword is the _antro_ equivalent of [panic](https://gobyexample.com/panic) keyword in [Golang](https://go.dev/) which triggers abandonment with no way to recover or stop the propagation of the panic yet merely `pause` it using a `pause` block (more on this later).
