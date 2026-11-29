@@ -16,6 +16,12 @@ mvn package -Djavacpp.platform=windows-x86_64
 java -jar dist/antro.jar
 ```
 
+### Maven Wrapper Generation (Optional)
+
+```bash
+mvn wrapper:wrapper -Dmaven=3.9.12 -Dtype=script
+```
+
 ### Grammar Reference
 > The [**Regular Grammar**](https://github.com/coolandcodes/antro/blob/master/PARSER_ALGOS_AND_GRAMMAR.md#regular-grammar-productions-rgp-for-antro-scripting-language-tokenizer----ebnf) as details for the **Tokenizer** and the  [**Context-Free Grammar**](https://github.com/coolandcodes/antro/blob/master/PARSER_ALGOS_AND_GRAMMAR.md#context-free-grammar-productions-cfgp-for-antro-scripting-language-parser----ebnf) as production rules for the **Parser** (both written in [EBNF](https://en.wikipedia.org/wiki/Extended_Backus%E2%80%93Naur_form) format) as well as other details of the algorithm used to implement the recursive descent strategy of the parser.
 
@@ -153,7 +159,7 @@ Finally, `clang` is used to generate native machine code from the `LLVM IR`. The
 
 Though the above program doesn't do anything useful for now (i.e. the parser as currently written does not yet produce an **Abstract Syntax Tree - AST** nor does it provide an Immediate Representation - IR), one can still get to understand the basics of what's going on.
 
-## About
+## Antro Language Design Details
 
 #### Data Types
 In _antro_, all data types are prefixed with a `.` (dot) character. The built-in types are as follows:
