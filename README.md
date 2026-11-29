@@ -1,9 +1,22 @@
 # antro
 
-A compiler and runtime project for an experimental programming language called _antro language_ which is still in development. This project is purely educational and full or experimentation (for now) as the language cannot be used for any industry work in its current form. Therefore, the sole aim of this project is to show and teach the skills required of designing computer languages and implementing them. In the future, it will have a different approach to problems that currently plaque very popular, mainstream languages like Go, Rust and Zig. _antro_ will feature hybrid architectures for its' type system and memory management system from languages like Zig, Go and Rust. For instance, a modern design for a **Hybrid Borrow Checker** with a prunned [CF graph](https://www.tutorialspoint.com/compiler_design/compiler_design_control_flow_graph.htm) + [SCIP code graph](https://sourcegraph.com/blog/announcing-scip) sidecar is already in the works. Also, _antro_ already spots it's own custom error model (known a **Error Ejection**) based off of Zigs' `try` keyword and Odins' `or_return` syntax semantics. _antro_ has a novel concurrency model based off of [**T.I.N.A**](https://github.com/pmbanugo/tina) which is a thread-per-core isolated shard with bounded limits making use of cooperative scheduling with stackful coroutines that take advantage of automatic cooperative multitasking and compiler-assisted + budget-based yielding (i.e. inserting scheduling points at specific locations within synchronous code so that a shard is never blocked while starving other tasks in the run queue). The most challenging issue out of this model is splitting synchronous execution across multiple event loop ticks on the same shard changes the timing for wall clock accuracy, timing of CPU timing measurements. It would be intresting to write an implementation for all these as part of the compiler and runtime.
+A compiler and runtime project for an experimental programming language called _antro language_ which is still in development. This project is purely educational and full or experimentation (for now) as the language cannot be used for any industry work in its current form. Therefore, the sole aim of this project is to show and teach the skills required of designing computer languages and implementing them. In the future, it will have a different approach to problems that currently plaque very popular, mainstream languages like Go, Rust and Zig. _antro_ will feature hybrid architectures for its' type system and memory management system from languages like Zig, Go and Rust. For instance, a modern design for a **Hybrid Borrow Checker** with a prunned [CF graph](https://www.tutorialspoint.com/compiler_design/compiler_design_control_flow_graph.htm) + [SCIP code graph](https://sourcegraph.com/blog/announcing-scip) sidecar is already in the works. Also, _antro_ already spots it's own custom error model (known a **Error Ejection**) based off of Zigs' `try` keyword and Odins' `or_return` syntax semantics. _antro_ has a novel concurrency model based off of [**T.I.N.A**](https://github.com/pmbanugo/tina) which is a thread-per-core isolated shard with bounded limits making use of cooperative scheduling with stackful coroutines that take advantage of automatic cooperative multitasking and compiler-assisted + budget-based yielding (i.e. inserting scheduling points at specific locations within synchronous code so that a shard is never blocked while starving other tasks in the run queue). The most challenging issue with this concurrency model is splitting synchronous execution across multiple event loop ticks on the same shard changes the timing for wall clock accuracy, timing of CPU timing measurements. It would be interesting to write an implementation for all these as part of the compiler and runtime.
 
 The Antro compiler is implemented as a predictive recursive descent parser with a [lookahead of 2 tokens](https://www.quora.com/What-is-a-%E2%80%9Clookahead-operator%E2%80%9D-in-compiler-designs) (at most) and some backtracking to deal with parts of the grammar that aren't left-factored (... to be fixed later on).
 
+### Building And Running This Project
+
+```bash
+mvn clean && rm -rf ./dist && mkdir -p ./dist
+
+mvn package -Djavacpp.platform=linux-x86_64
+mvn package -Djavacpp.platform=macosx-arm64
+mvn package -Djavacpp.platform=windows-x86_64
+
+java -jar dist/antro.jar
+```
+
+### Grammar Reference
 > The [**Regular Grammar**](https://github.com/coolandcodes/antro/blob/master/PARSER_ALGOS_AND_GRAMMAR.md#regular-grammar-productions-rgp-for-antro-scripting-language-tokenizer----ebnf) as details for the **Tokenizer** and the  [**Context-Free Grammar**](https://github.com/coolandcodes/antro/blob/master/PARSER_ALGOS_AND_GRAMMAR.md#context-free-grammar-productions-cfgp-for-antro-scripting-language-parser----ebnf) as production rules for the **Parser** (both written in [EBNF](https://en.wikipedia.org/wiki/Extended_Backus%E2%80%93Naur_form) format) as well as other details of the algorithm used to implement the recursive descent strategy of the parser.
 
 ## FrontEnd Design
@@ -12,7 +25,7 @@ The Antro compiler is implemented as a predictive recursive descent parser with 
 -  **Parser**  (syntactic analysis)
 -  **Executor** (a concurrent thread-safe blocking queue for passing tokens from the **Tokenizer** to the **Parser**)
 
->**NOTE**: In the future, the end of the frotend compiler phase will be marked by the following semantic analysis steps depicted in the diagram below (in the order of the arrows seen). Legend: CFG = Control Flow Graph; AST = Abstract Syntax Tree; MIR = Mid-level Intermediate Representation.
+>**NOTE**: In the future, the end of the frontend compiler phase will be marked by the following semantic analysis steps depicted in the diagram below (in the order of the arrows seen). Legend: CFG = Control Flow Graph; AST = Abstract Syntax Tree; MIR = Mid-level Intermediate Representation.
 ```
 
 			                     Parser
@@ -60,9 +73,9 @@ Finally, `clang` is used to generate native machine code from the `LLVM IR`. The
 
 ### What is a Context-Free Grammar ?
 
-- A context-free grammar (CFG) is a set of recursive rewriting rules (or productions) used to generate patterns of strings. A CFG consists of the following components: a set of terminal symbols, which are the characters of the alphabet that appear in the strings generated by the grammar as well as a set of non-terminals.
+- A context-free grammar (CFG) is a set of recursive rewriting rules (or productions) used to generate patterns of strings. A CFG (context-free grammar) consists of the following components: a set of terminal symbols, which are the characters of the alphabet that appear in the strings generated by the grammar as well as a set of non-terminals.
 
-## Sample program written in antro
+## Sample program written in Antro
 
 ```antro
 
