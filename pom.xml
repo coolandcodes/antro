@@ -1,16 +1,18 @@
-<project xmlns="http://apache.org" 
-         xmlns:xsi="http://w3.org"
-         xsi:schemaLocation="http://apache.org http://apache.org">
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
     <modelVersion>4.0.0</modelVersion>
 
     <groupId>com.codedev.antro.compiler</groupId>
-    <artifactId>antro-compiler</artifactId>
+    <artifactId>antro</artifactId>
     <version>1.0-SNAPSHOT</version>
+    <packaging>jar</packaging>
 
     <properties>
-        <maven.compiler.source>24</maven.compiler.source>
-        <maven.compiler.target>24</maven.compiler.target>
+        <maven.compiler.release>24</maven.compiler.release>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+         <main.class>com.codedev.antro.compiler.entry.cli.Main</main.class>
     </properties>
 
     <dependencies>
@@ -31,22 +33,90 @@
             <groupId>org.junit.jupiter</groupId>
             <artifactId>junit-jupiter</artifactId>
             <version>5.11.0</version>
-            <scope>test</scope>
+            <scope>tests</scope>
         </dependency>
     </dependencies>
 
     <build>
-        <plugins>
+        <finalName>antro</finalName>
+
+        <!-- @NOTE: Source files live at 'src/com/codedev/antro/compiler' -->
+         
+         <!-- Source layout (defaults: src/main/java, src/main/resources) -->
+        <sourceDirectory>src</sourceDirectory>
+         <resources>
+           <resource>
+             <directory>resources</directory>
+           </resource>
+         </resources>
+
+             <!-- Test layout (defaults: src/test/java, src/test/resources) -->
+             <testSourceDirectory>tests</testSourceDirectory>
+             <testResources>
+                 <testResource>
+                     <directory>resources</directory>
+                 </testResource>
+             </testResources>
+
+             <!-- Build output (defaults: target, target/classes, target/test-classes) -->
+             <directory>build</directory>
+             <outputDirectory>build/classes</outputDirectory>
+             <testOutputDirectory>build/test-classes</testOutputDirectory>
+
+         <plugins>
+             
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-compiler-plugin</artifactId>
                 <version>3.13.0</version>
+            </plugin>
+
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-jar-plugin</artifactId>
+                <version>3.4.2</version>
                 <configuration>
-                    <!-- Remove if you are not using experimental Java 24 features -->
-                    <compilerArgs>
-                        <arg>--enable-preview</arg>
-                    </compilerArgs>
+                    <archive>
+                        <manifest>
+                            <mainClass>${main.class}</mainClass>
+                        </manifest>
+                    </archive>
                 </configuration>
+            </plugin>
+
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-shade-plugin</artifactId>
+                <version>3.6.0</version>
+                <executions>
+                    <execution>
+                        <phase>package</phase>
+                        <goals>
+                            <goal>shade</goal>
+                        </goals>
+                        <configuration>
+                            <createDependencyReducedPom>false</createDependencyReducedPom>
+                            <!-- Write the runnable jar into the "dist" folder or project root -->
+                            <outputFile>${project.build.directory}/dist/antro.jar</outputFile>
+                            <transformers>
+                                <transformer implementation="org.apache.maven.plugins.shade.resource.ManifestResourceTransformer">
+                                    <mainClass>${main.class}</mainClass>
+                                </transformer>
+                                <transformer implementation="org.apache.maven.plugins.shade.resource.ServicesResourceTransformer"/>
+                            </transformers>
+                            <filters>
+                                <filter>
+                                    <artifact>*:*</artifact>
+                                    <excludes>
+                                        <exclude>META-INF/*.SF</exclude>
+                                        <exclude>META-INF/*.DSA</exclude>
+                                        <exclude>META-INF/*.RSA</exclude>
+                                    </excludes>
+                                </filter>
+                            </filters>
+                        </configuration>
+                    </execution>
+                </executions>
             </plugin>
         </plugins>
     </build>
