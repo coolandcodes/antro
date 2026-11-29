@@ -45,7 +45,7 @@ public class TokenizerDemo {
           }
 
           Thread spawn = new Thread(() -> {
-               while (true) {
+               while (!Thread.currentThread().isInterrupted()) {
                     try {
                          if (!sharedQueue.hasMoreTokens()) {
                               break;
