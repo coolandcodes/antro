@@ -30,14 +30,10 @@ replay_pid*
 # Build Tools
 # =========================================================================
 
-### Gradle ###
-.gradle/
+### Maven ###
 build/
 /build/
-gradle-app.setting
-.gradletasknamecache
-# Avoid ignoring Gradle wrapper jar file
-!gradle-wrapper.jar
+dist/
 
 # =========================================================================
 # IDEs and Editors
