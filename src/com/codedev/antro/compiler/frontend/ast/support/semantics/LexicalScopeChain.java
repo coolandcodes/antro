@@ -17,21 +17,48 @@ import com.codedev.antro.compiler.frontend.ast.support.Symbol;
  */
 public final class LexicalScopeChain {
 
+    /* @HINT: */
     private final LexicalScopeChain parent;
-    /* symbol table slice */
+
+    /* @HINT: symbol table slice */
     private final Map<String, Symbol> symbols = new HashMap<>();
 
     public LexicalScopeChain(LexicalScopeChain parent) {
         this.parent = parent;
     }
 
-    public void define(Symbol symbol) {
-        symbols.put(symbol.name, symbol);
+    public boolean define(Symbol symbol) {
+        if (symbol == null || symbols.containsKey(symbol.getName())) {
+            return false;
+        }
+
+        symbols.put(symbol.getName(), symbol);
+
+        return true;
+    }
+
+    public Symbol resolveLocal(String name) {
+        if (symbols.containsKey(name)) {
+            return symbols.get(name);
+        }
+
+        return null;
     }
 
     public Symbol resolve(String name) {
-        if (symbols.containsKey(name)) return symbols.get(name);
+        Symbol symbol = resolveLocal(name);
+    
+        if (symbol != null) return symbol;
         if (parent != null) return parent.resolve(name);
+
         return null;
+    }
+
+    public LexicalScopeChain getParent() {
+        return parent;
+    }
+
+    public Map<String, Symbol> getSymbols() {
+        return symbols;
     }
 }

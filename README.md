@@ -47,6 +47,37 @@ For the initial implementation, the `LLVM IR` will be generated/composed directl
 
 These five rules below are strict _antro_ compiler flags designed to enforce type safety, predictable function contracts, and null-safety (inspired by TypeScript's tsconfig.json flags like `noImplicitReturns` and `strictNullChecks`, combined with **Lua/Roblox Luau** or custom linter conventions around using nil).
 
+#### Safe Return Analysis (Control-Flow Completeness)
+
+This analysis verifies that a function with a non-void (or non-unit ()) return type cannot reach the end of its body without executing a return statement or diverging (e.g., `panic_on`, `eject_on`, infinite loop).
+
+The _antro_ compiler builds a CFG and checks if there is any reachable path from the entry block to the implicit "fallthrough" exit block. • It relies on reachability and never-type (!) analysis. If an if/else block returns in both branches, the join point after the if is marked unreachable, satisfying the check. Missing return statement errors (e.g., Java's `missing return statement` or Rust's `mismatched types: expected i32, found ()`).
+
+#### Definite Assignment Analysis
+
+Definite assignment ensures that a local variable is guaranteed to have a value assigned to it on all possible control-flow paths before any read operation occurs.
+
+It is a classic forward "must" dataflow analysis.
+
+- At variable declaration: State = `Unassigned`.
+- At assignment `(x = 5)`: State = `Assigned`.
+- At control-flow merge points (e.g., after an `if/else`): The state is the intersection of incoming states (`Assigned` only if Assigned in both branches).
+
+The _antro_ compiler uses this analyses to govern immutability. A `const x;` (immutable) variable can be assigned once if the compiler proves it is `Unassigned` at the point of assignment (preventing reassignment while allowing delayed initialization).
+
+#### Drop / Move Analysis in MIR (Move Semantics Only)
+
+In languages with move semantics and deterministic destruction (like Rust's Mid-level Intermediate Representation, or MIR), the compiler must track ownership to prevent use-after-move and ensure destructors run exactly once. _antro_ will do this so as to keep gabagge collection overhead to a minimum (P.S. _anto_ uses reference counting within its' runtime as an alternative to lifetime annotations used in Rust).
+
+In Rust's MIR, this is split into two phases:
+
+1. **Move Dataflow Analysis**: Tracks "move paths" (including struct fields, like a.b). A variable transitions from `Initialized` to `Moved` upon a move, and back to `Initialized` upon re-assignment.
+2. **Drop Elaboratio**n: Uses the results of move analysis to insert explicit Drop terminators into the CFG wherever an `Initialized` variable goes out of scope or is overwritten.
+
+Unlike definite assignment (which rejects code if a state is ambiguous at a merge point), move analysis allows a variable to be moved in one branch of an if and kept alive in the other. When paths merge into an ambiguous state ("maybe initialized"), MIR elaborates the code by injecting a hidden boolean drop flag on the stack to decide at runtime whether to run the destructor.
+
+#### Type Checking (Supporting Safe Return)
+
 Each rule enforces the following constraints:
 
 • **noImplicitReturns**: Requires every code path inside a function that returns a value to explicitly have a return statement. This prevents functions from accidentally falling through to the end and returning undefined or nil implicitly.
@@ -177,8 +208,10 @@ In _antro_, all data types are prefixed with a `.` (dot) character. The built-in
 - `.byte` for an unsigned char type
 - `.str` for a string type
 - `.bool` for a boolean type
+- `.arr<T>` for an array type
+- `.anyarray` for an array type containing mixed types
 - `.anynumber` for all number types of varying sizes at runtime (i.e. `.int`, `.float`, `.byte`, `.char` `.double`, and `.long`)
-- `.anypointer` for all pointer types of varying sizes at runtime
+- `.anypointer` for all pointer types (including arrays) of varying sizes at runtime
 - `.anystruct` for all struct types (pointer or not) of varying sizes at runtime
 - `.any` for all conceivable types (pointer or not)
 - `.nil` for the value of **null** (i.e. null reference)

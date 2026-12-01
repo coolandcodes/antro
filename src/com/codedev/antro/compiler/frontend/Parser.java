@@ -490,6 +490,8 @@ public class Parser {
             TokenType type = peek().getType();
 
             /*
+            * @HINT:
+            *
             * The current block ends here.
             *
             * Leave '}' for parseBlock().
@@ -499,6 +501,8 @@ public class Parser {
             }
 
             /*
+            * @HINT:
+            *
             * These can indicate that we've crossed a malformed
             * block boundary.
             *
@@ -510,6 +514,8 @@ public class Parser {
             }
 
             /*
+            * @HINT:
+            *
             * Switch case/default labels can terminate the current
             * case body.
             */
@@ -519,6 +525,8 @@ public class Parser {
             }
 
             /*
+            * @HINT:
+            *
             * EOF is naturally handled by the loop condition.
             */
             advance();
@@ -532,6 +540,8 @@ public class Parser {
             TokenType type = peek().getType();
 
             /*
+            * @HINT:
+            *
             * A semicolon marks the end of a statement.
             *
             * Consume it because this method is recovering from
@@ -543,6 +553,8 @@ public class Parser {
             }
 
             /*
+            * @HINT:
+            *
             * We have reached the end of the enclosing block.
             *
             * DO NOT consume '}'.
@@ -552,6 +564,8 @@ public class Parser {
             }
 
             /*
+            * @HINT:
+            *
             * Switch labels are statement/block boundaries.
             *
             * DO NOT consume them.
@@ -562,6 +576,8 @@ public class Parser {
             }
 
             /*
+            * @HINT:
+            *
             * Main-block termination.
             */
             if (type == END) {
@@ -569,6 +585,8 @@ public class Parser {
             }
 
             /*
+            * @HINT:
+            *
             * If this looks like the beginning of another statement,
             * stop before consuming it.
             */
@@ -606,6 +624,8 @@ public class Parser {
                     }
 
                     /*
+                    * @HINT:
+                    *
                     * We reached the ')' belonging to the caller.
                     */
                     if (brackets == 0 && braces == 0) {
@@ -656,6 +676,8 @@ public class Parser {
 
 
                 /*
+                * @HINT:
+                *
                 * Expression terminators.
                 */
                 case COMMA:
@@ -681,6 +703,8 @@ public class Parser {
 
 
                 /*
+                * @HINT:
+                *
                 * These are boundaries belonging to an outer
                 * grammar production.
                 */
@@ -703,6 +727,8 @@ public class Parser {
             }
 
             /*
+            * @HINT:
+            *
             * Don't swallow the beginning of another statement when
             * we're already at the outermost nesting level.
             */
@@ -738,11 +764,11 @@ public class Parser {
     
             switch (peek().getType()) {
     
-                // declarations
+                // @HINT: declarations
                 case DEF:
                 case VAR:
             
-                // control statements
+                // @HINT: control statements
                 case IF:
                 case ELIF:
                 case ELSE:
@@ -751,29 +777,29 @@ public class Parser {
                 case DO:
                 case SWITCH:
             
-                // flow
+                // @HINT: flow
                 case BREAK:
                 case CONTINUE:
                 case RETN:
             
-                // module
+                // @HINT: module
                 case MODULE:
                 case REQUIRE:
                 case EXPORT:
             
-                // main
+                // @HINT: main
                 case BEGIN:
                 case END:
             
-                // switch labels
+                // @HINT: switch labels
                 case CASE:
                 case DEFAULT:
             
-                // block boundaries
+                // @HINT: block boundaries
                 case LBRACE:
                 case RBRACE:
             
-                // EOF
+                // @HINT: end-of-file
                 case EOF:
                     return;
             }
@@ -807,6 +833,8 @@ public class Parser {
             }
 
             /*
+            * @HINT:
+            *
             * Progress guarantee:
             *
             * A recovery routine must never leave the parser
@@ -820,6 +848,8 @@ public class Parser {
         }
 
         /*
+        * @HINT:
+        *
         * Consume the closing brace if it exists.
         * Otherwise report an unterminated block.
         */
@@ -900,6 +930,54 @@ public class Parser {
             synchronizeBlock();
 
             return recoverBlock();
+        }
+    }
+
+    private void synchronizeProgram() {
+
+        while (!tokenQueue.isAtEnd()) {
+
+            TokenType type = peek().getType();
+
+            /*
+            * @HINT:
+            *
+            * Top-level synchronization points.
+            *
+            * Leave these tokens untouched so `parseProgram()`
+            * can process them.
+            */
+            switch (type) {
+
+                case MODULE:
+                case REQUIRE:
+                case DEF:
+                case BEGIN:
+                case EXPORT:
+                case EOF:
+                    return;
+
+                default:
+                    break;
+            }
+
+            /*
+            * @HINT:
+            *
+            * A top-level declaration may also be preceded
+            * by a statement terminator.
+            */
+            if (type == TERMINATOR) {
+                advance();
+                continue;
+            }
+
+            /*
+            * @HINT:
+            *
+            * Skip malformed top-level content.
+            */
+            advance();
         }
     }
 
@@ -991,6 +1069,8 @@ public class Parser {
                 }
             } catch (Exception err) {
                 _exceptions.add(err);
+
+                // @TODO: Replace `synchronize()` with `synchronizeProgram()` later on
                 synchronize();
             }
             break;
@@ -1064,6 +1144,8 @@ public class Parser {
                 }
             } catch (Exception e) {
                 _exceptions.add(e);
+
+                // @TODO: Replace `synchronize()` with `synchronizeProgram()` later on
                 synchronize();
             }
             break;
@@ -1104,6 +1186,8 @@ public class Parser {
                 }
             } catch (Exception ex) {
                 _exceptions.add(ex);
+
+                // @TODO: Replace `synchronize()` with `synchronizeProgram()` later on
                 synchronize();
             }
             break;
