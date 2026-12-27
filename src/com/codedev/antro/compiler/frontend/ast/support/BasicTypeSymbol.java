@@ -11,7 +11,7 @@ import com.codedev.antro.compiler.frontend.ast.support.Symbol;
  */
 
 /**
- * This represents variable declarations processed on the AST.
+ * This represents primitive variable type declarations processed on the AST.
  */
 public final class BasicTypeSymbol extends Symbol {
 

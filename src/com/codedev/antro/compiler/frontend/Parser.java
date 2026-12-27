@@ -1814,6 +1814,7 @@ public class Parser {
                     default:
                         value = literalToken.getImage();
                         if (value === 'null') {
+                            format = ".nil";
                             value = null;
                         }
                     break;

@@ -43,7 +43,7 @@ public class Trial extends Expr {
     /**
      * Constructs a new Trial statement
      * 
-     * @param prefixString the prefix ...
+     * @param prefixString the prefix string expresion.
      * @param call the call statement portion of the trial statement.
      * @param chains the chain of statements for `eject_on` and `use` portions.
      */

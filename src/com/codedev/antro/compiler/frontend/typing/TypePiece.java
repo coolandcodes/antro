@@ -37,7 +37,7 @@ public final class TypePiece {
     private final TypePiece elementType;
     private final String name;
 
-    private Type(
+    private TypePiece(
         Kind kind,
         TypePiece elementType,
         String name
