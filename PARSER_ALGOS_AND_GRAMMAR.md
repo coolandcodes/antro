@@ -31,23 +31,7 @@
 
 - Only call "expect" on when a token is to be matched to validate grammar 
 
-- If a CFG production defintion starts with a call to another CFG non-terminal production defintion, descent recursive through other production rule and terminate at a terminal.
-
-
-## Entry point for `Parser.java`
-
-```java
-
-   public ParseTree parse () throws ParseException {
-         Program prog = parseProgram();
-
-         return new ParseTree(prog);
-   }
-```
-
-
-getToken(); /* retrieve the immediate next token from the tokenizer */   
-consumeToken("identifier"); /* consume the next token retrieved and ensure it is a {identifier} token else raise a syntax error */
+- If a CFG production definition starts with a call to another CFG non-terminal production definition, descent (recursive) through other production rule and terminate at a terminal.
 
 
 ### ANTRO LANGUAGE GRAMMAR DETAILS
