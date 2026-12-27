@@ -1,0 +1,12 @@
+require: "sys.module/io";
+def: <%IO> FATAL_outside(at .int) .int {
+  var items = @{1, 2, 3};
+  defer { call: print("still runs"); };
+  retn items[at];
+};
+begin: (void)
+  var zero = 0;
+  if (zero == 1) { call: print(1 / zero); }
+  call: print(call: FATAL_outside(3));
+  call: print("never printed");
+end;

@@ -13,11 +13,11 @@ import com.codedev.antro.compiler.frontend.ast.support.Symbol;
  */
 
 /**
- * 
+ * One scope and the scopes around it. Types are kept under their name with
+ * the dot in front (e.g., `.Student`), so they never clash with variables.
  */
 public final class LexicalScopeChain {
 
-    /* @HINT: */
     private final LexicalScopeChain parent;
 
     /* @HINT: symbol table slice */
@@ -28,13 +28,11 @@ public final class LexicalScopeChain {
     }
 
     public boolean define(Symbol symbol) {
-        if (symbol == null || symbols.containsKey(symbol.getName())) {
-            return false;
-        }
+        return define(symbol.getName(), symbol);
+    }
 
-        symbols.put(symbol.getName(), symbol);
-
-        return true;
+    public boolean define(String name, Symbol symbol) {
+        return symbols.putIfAbsent(name, symbol) == null;
     }
 
     public Symbol resolveLocal(String name) {

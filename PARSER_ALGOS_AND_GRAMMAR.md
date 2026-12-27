@@ -11,7 +11,7 @@
 
 # PARSER DEVELOPMENT STANDARD
 
->This parser is an LL parser (top-down) with a lookahead of 1 (even though the tokenizer supports backtracking). The CFG tries as much as possible to avoid direct left-recursion and an ambiguous leftmost derivation of the parse-tree for the production rule of any given LHS non-terminal.
+>This parser is an LL parser (top-down) that looks at most 2 tokens ahead to choose between alternatives, and backtracks where 2 tokens are not enough. The CFG tries as much as possible to avoid direct left-recursion and an ambiguous leftmost derivation of the parse-tree for the production rule of any given LHS non-terminal.
 
 - All choice points in any CFG non-terminal production will have conditional expectation for failure (i.e. throwing a Parse Error / Exception when the token consumed doesn't match the production expansion from the grammar at that point)
 
@@ -79,7 +79,9 @@ Regular Grammar Productions (RGP) for ANTRO programming language (TOKENIZER) -- 
 
 - digit := "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" ;
 
-- number := [ "0x" ], ( "0" | digit ), { "0" | digit } ;
+- hexdigit := "0" | digit | "a" | "b" | "c" | "d" | "e" | "f" | "A" | "B" | "C" | "D" | "E" | "F" ;
+
+- number := ( "0" | digit ), { "0" | digit } | "0x", hexdigit, { hexdigit } ;
 
 - letter := "a" | "b" | "c" | "d" | "e"  | "f" | "g"  | "h" | "i"  | "j" | "k"  | "l" | "m"  | "n" | "o"  | "p" | "q"  | "r" | "s"  | "t" | "u"  | "v" | "w"  | "x" | "y"  | "z" | "A"  | "B" | "C"  | "D" | "E"  | "F" | "G"  | "H" | "I"  | "J" | "K"  | "L" | "M"  | "N" | "O"  | "P" | "Q"  | "R" | "S"  | "T" | "U"  | "V" | "W"  | "X" | "Y"  | "Z" ;
 
@@ -103,7 +105,7 @@ Regular Grammar Productions (RGP) for ANTRO programming language (TOKENIZER) -- 
 
 - release := "release_on" ;
 
-- yield := "yield" ;
+- yield := "yield_if_needed" ;
 
 - assignmentoperator := "=" ;
 
@@ -111,7 +113,9 @@ Regular Grammar Productions (RGP) for ANTRO programming language (TOKENIZER) -- 
 
 - int := number ;
 
-- float := [ "0" ] | { digit }, dot, ("0" | digit), { "0" | digit }, [ ( "E" | "e" ) ], [ minus ], [ int ] ;
+- exponent := ( "E" | "e" ), [ minus | plus ], ( "0" | digit ), { "0" | digit } ;
+
+- float := [ ( "0" | digit ), { "0" | digit } ], dot, ( "0" | digit ), { "0" | digit }, [ exponent ] | ( "0" | digit ), { "0" | digit }, exponent ; (* the `e` is needed: `1.5-3` is a subtraction *)
 
 - pipe := "|" ;
 
@@ -129,7 +133,17 @@ Regular Grammar Productions (RGP) for ANTRO programming language (TOKENIZER) -- 
 
 - null := "null" ;
 
-- type := ".int" | ".float" | ".str" | ".arr" | ".bool" | ".nil" | ".char" | ".byte" | ".double" | ".long" | ".ulong" | ".anynumber" | ".anypointer" | ".anystruct" | ".any";
+- type := ".int" | ".uint8" | ".uint16" | ".uint32" | ".uint64" | ".float" | ".double" | ".long" | ".ulong" | ".char" | ".byte" | ".str" | ".bool" | ".arr" | ".nil" | ".anyarray" | ".anynumber" | ".anypointer" | ".anystruct" | ".any" | errtype | ".File" ; (* the whole word is read before it is looked up *)
+
+- errtype := ".Err" ;
+
+- usertype := dot, identifier ; (* no space in between, e.g. `.ShipState` *)
+
+- question := "?" ;
+
+- range := dot, dot ;
+
+- selfref := "self", and ;
 
 - visibility := "priv" | "publ" ;
 
@@ -241,15 +255,17 @@ Regular Grammar Productions (RGP) for ANTRO programming language (TOKENIZER) -- 
 
 - comma := "," ;
 
-- allchars := whitespace | [ letterordigit | pipe | and | cursor | terminator | hash | pound | dquote | squote | logicalunaryoperator | relationaloperator | retn | ace | multiply | divide | modulo | comma | uscore | plus | minus | assignmentoperator | openbracket | openbrace | closebracket | closebrace | dot ]
+- allchars := whitespace | [ letterordigit | lt | gt | opencue | closecue | question | pipe | and | cursor | terminator | hash | pound | dquote | squote | logicalunaryoperator | relationaloperator | ace | multiply | divide | modulo | comma | uscore | plus | minus | assignmentoperator | openbracket | openbrace | closebracket | closebrace | dot ]
 
-- string := dquote, { allchars - dquote }, dquote | squote, { allchars - squote }, squote ;
+- escape := "\\", ( "n" | "t" | "r" | "b" | "f" | "0" | "\\" | dquote | squote | openbrace | closebrace | "u", hexdigit, hexdigit, hexdigit, hexdigit ) ;
 
-- formattedstring := stringformatprefix, string ;
+- string := dquote, { allchars - dquote | escape }, dquote | squote, { allchars - squote | escape }, squote ;
+
+- formattedstring := stringformatprefix, string ; (* what is between `{` and `}` is an `assignment` *)
 
 - identifier := ( pound | letter | uscore ), {  letterordigit | uscore  } ;
 
-- comment := hash, { allchars - hash } | ( divide, multiply ), { allchars - ( multiply, divide ) }, ( multiply, divide ) ;
+- comment := hash, { allchars - "\n" }, "\n" | ( divide, multiply ), { allchars - ( multiply, divide ) }, ( multiply, divide ) ;
 
 
 Context Free Grammar Productions (CFGP) for ANTRO programming language (PARSER) -- EBNF
@@ -260,163 +276,198 @@ Context Free Grammar Productions (CFGP) for ANTRO programming language (PARSER) 
 
 - stringliteral    := string | formattedstring ;
 
-- enumitemtuple    := openbracket, ( type, { comma, type } ), closebracket ;
+- literal          := numericliteral | string | boolean | null ;
 
-- structblocklist  := identifier, [ "&" ], ( type | identifier ), { comma, identifier, [ "&" ], ( type | identifier ) } ;
+(* ---- Types ---- *)
 
-- enumitemstruct   := openbracket, ( openbrace, structblocklist, closebrace, | type ), closebracket ;
+- typename         := [ and ], ( type | usertype | identifier ), [ lt, typename, { comma, typename }, gt ], { opencue, [ assignmentoperator, int ], closecue } ; (* `.str[]` has any length; `.uint8[=2]` holds at most 2 *)
 
-- enumitem         :=  [ visibility ], identifier, ( enumitemtuple | enumitemstruct )?, [ assignmentoperator, expression ] ;
+- typeparameters   := lt, identifier, [ assignmentoperator, typename ], { comma, identifier, [ assignmentoperator, typename ] }, gt ;
 
-- structure        := struct, identifier, [lt, identifier [ assignmentoperator, type ], gt], openbrace, structblocklist, closebrace ;
+- fielddecl        := identifier, typename ;
 
-- enumeration      := enum, identifier, openbrace, enumitem, { comma, enumitem }, closebrace ;
+- fielddecllist    := fielddecl, { comma, fielddecl }, [ comma ] ;
 
-- boundfn          := identifier, openbracket, declexpressionlist, closebracket, [ type, [ signlink, ".Err" ] ] ;
+- structure        := struct, identifier, [ typeparameters ], openbrace, fielddecllist, closebrace ;
 
-- inheritanceblock  := inherits, identifier, openbrace, ( multiply | identifier, { comma, identifier } ), closebrace, terminator ;
+- enumitemtuple    := openbracket, typename, { comma, typename }, closebracket ;
 
-- traitblock       := [ inheritanceblock ], structblocklist, { comma, boundfn } ;
+- enumitemstruct   := openbracket, openbrace, fielddecllist, closebrace, closebracket ;
+
+- enumitem         := [ visibility ], identifier, [ enumitemtuple | enumitemstruct ], [ assignmentoperator, ternary ] ;
+
+- enumeration      := enum, identifier, [ typeparameters ], openbrace, enumitem, { comma, enumitem }, [ comma ], closebrace ;
+
+- parameters       := openbracket, [ void | identifier, [ typename ], { comma, identifier, [ typename ] } ], closebracket ;
+
+- returnsignature  := [ typename | void ], [ signlink, errtype ] ;
+
+- boundfn          := identifier, parameters, returnsignature ;
+
+- inheritanceblock := inherits, identifier, openbrace, ( multiply | identifier ), { comma, ( multiply | identifier ) }, closebrace, terminator ;
+
+- traitblock       := [ inheritanceblock ], ( fielddecl | boundfn ), { comma, ( fielddecl | boundfn ) }, [ comma ] ;
 
 - traitform        := trait, identifier, openbrace, traitblock, closebrace ;
 
-- array            := ace, openbrace, [ expressionsgroup | array ], { comma, ( expressionsgroup | array ) }, closebrace ;
+(* ---- Expressions, from the loosest to the tightest ---- *)
 
-- rhs_slot         := boolean | callexpression | trialexpression ;
+- assignment       := place, loadedassignmentoperator, assignment | ternary ;
 
-- postfix           :=  identifier, ( incrementarithmeticunaryoperator | decrementarithmeticunaryoperator ) ;
+- ternary          := logical_or, [ question, assignment, cursor, ternary ] ;
 
-- increment_prefix  := incrementarithmeticunaryoperator, identifier ;
+- logical_or       := logical_and, { orlogicalbinaryoperator, logical_and } ;
 
-- decrement_prefix  := decrementarithmeticunaryoperator, identifier ;
+- logical_and      := equality, { andlogicalbinaryoperator, equality } ;
 
-- calcexpression   :=  numericliteral | expressionsgroup ;
+- equality         := relational, { relationaloperator, relational } ;
 
-- term             := rhs_slot | identifier | array | null ;
+- relational       := bitwise, { comparisonoperator, bitwise } ;
 
-- unary             :=  [ logicalunaryoperator ], ( decrement_prefix | increment_prefix | rhs_slot ) | [ minus | plus ], ( calcexpression | postfix ) | identifier ;
+- bitwise          := additive, { bitwiseoperators, additive } ;
 
-- arithmetic        := stringliteral { plus, stringliteral } | unary { arithmeticbinaryoperators, unary } ;
+- additive         := multiplicative, { ( plus | minus ), multiplicative } ;
 
-- bitwise           := arithmetic { bitwiseoperators, arithmetic } ;
+- multiplicative   := unary, { ( multiply | divide | modulo ), unary } ;
 
-- relational        := bitwise { comparisonoperator, bitwise } ;
+- unary            := ( logicalunaryoperator | minus | plus ), unary | increment_prefix | decrement_prefix | postfix | suffixed ;
 
-- equality          := relational { relationaloperator, relational } ;
+- increment_prefix := incrementarithmeticunaryoperator, place ;
 
-- logical_and       := equality { andlogicalbinaryoperator, equality } ;
+- decrement_prefix := decrementarithmeticunaryoperator, place ;
 
-- logical_or        := logical_and { orlogicalbinaryoperator, logical_and } ;
+- postfix          := place, ( incrementarithmeticunaryoperator | decrementarithmeticunaryoperator ) ;
 
-- assignment        := logical_or | identifier, assignmentoperator, assignment ;
+- place            := identifier, { fieldaccess | element } ; (* what can be assigned to *)
 
-- expression        := assignment { comma, assignment } | identifier, cursor, identifier ;
+- fieldaccess      := cursor, identifier ; (* no space around the `:`, e.g. `error:message`; that tells it from the `:` in `case a: b` and `c ? a : b` *)
 
-- expressionsgroup  := openbracket, expression, closebracket ;
+- element          := opencue, assignment, closecue ;
 
-- expressionset     := expression, { comma, expression } ;
+- suffixed         := primary, { fieldaccess | element | structliteral } ;
 
-- logicexpression   :=  null | expressionset | expressiongroup ;
+- structliteral    := opencue, ( fieldinit, { comma, fieldinit } | assignment, comma, assignment, { comma, assignment } ), closecue ; (* e.g. `Student[name = "Efosa"]` *)
 
-- logicexpressionlist := logicexpression, { comma, logicexpression } ;
+- fieldinit        := identifier, assignmentoperator, assignment ;
 
-- callexpression := call, cursor, identifier [ joiner, identifier | new ], openbracket, logicexpressionlist, closebracket ;
+- primary          := literal | formattedstring | identifier | expressionsgroup | array | structliteral | trialexpression | matchexpression ;
 
-- trialexpression := [ stringedterm, comma ], callexpression, [ link, oeject, identifier ], [ link, hook, limitedscopeblock ] ;
+- expressionsgroup := openbracket, assignment, closebracket ;
 
-- limitedtrialexpression := [ stringedterm, comma ], callexpression, [ link, oeject, identifier ] ;
+- array            := ace, openbrace, [ assignment, { comma, assignment }, [ comma ] ], closebrace | opencue, closecue ;
 
-- declsolution := identifier, [ type [ of, identifier ] ] ;
+- callexpression   := call, cursor, [ place, joiner ], ( identifier | new ), openbracket, [ assignment, { comma, assignment } ], closebracket ;
 
-- declexpression :=  declsolution, { loadedassignmentoperator, ( logicexpression | array ) } ;
+- trialexpression  := callexpression, [ link, oeject, identifier, [ link, hook, scopeblock ] ] ; (* `retn` in the `use` block gives the value of the call *)
 
-- declexpressionlist := void | declexpression, { comma, declexpression } ;
+- matchpattern     := usertype, [ of, identifier ] | typename | unary ; (* the identifier `_` matches everything *)
 
-- simpledeclunit := [ static ], { ( var | const ), declexpressionlist }, terminator ;
+- matchitem        := matchpattern, directed, ( scopeblock | openbrace, assignment, closebrace | assignment ) ; (* `retn` in the block gives the value of the item *)
 
-- declstatement := simpledeclunit | ( structure | enumeration | traitform ), terminator;
+- matchexpression  := match, openbracket, identifier, typename, [ of, identifier ], closebracket, openbrace, matchitem, { comma, matchitem }, [ comma ], closebrace ;
 
-- reqrstatement := require, cursor, string, { aliaser, identifier }, terminator ;
+(* ---- Statements ---- *)
 
-- retnstatement := retn, [ logicexpression | array ], [ terminator ] ; (* if we put `logicexpressionlist` instead of `logicexpression` here, we risk making antro a multi-value return language *)
+- declsolution     := identifier, [ typename, [ of, identifier ] ], [ assignmentoperator, assignment ] ;
 
-- callstatement := trialexpression, terminator ;
+- simpledeclunit   := [ static ], ( var | const ), declsolution, { comma, declsolution }, terminator ;
 
-- fdefnbody := openbracket, declexpressionlist, closebracket, [ type, [ signlink, ".Err" ] ], scopeblock ;
+- declstatement    := simpledeclunit | ( structure | enumeration | traitform ), [ terminator ] ;
 
-- impldefnblock := openbrace, { blockstatement | flowstatement | ( visibility, cons, declexpression ) }, closebrace ;
+- expressionstatement := ( place, loadedassignmentoperator, assignment | postfix | increment_prefix | decrement_prefix ), terminator ;
 
-- globalliteraldefnstatement := def, cursor, identifier, literal, terminator ;
+- callstatement    := [ stringliteral, comma ], trialexpression, terminator ;
 
-- globalfunctiondefnstatement := def, cursor, identifier, fdefnbody, terminator ;
+- matchstatement   := matchexpression, [ terminator ] ;
+
+- retnstatement    := retn, [ assignment ], terminator ; (* one value only; the terminator can be left out before a closing brace *)
+
+- panicstatement   := opanic, identifier, terminator ;
+
+- ejectstatement   := oeject, identifier, terminator ;
+
+- syncstatement    := sync, cursor, place, terminator ;
+
+- releasestatement := release, cursor, place, terminator ;
+
+- yieldstatement   := yield, terminator ;
+
+- fdefnbody        := parameters, returnsignature, scopeblock ;
 
 - localfunctiondefnstatement := var, identifier, fdefnbody, [ terminator ] ;
 
-- globaldefnstatement := globalliteraldefnstatement | globalfunctiondefnstatement ;
+- basicforstatement := for, openbracket, ( simpledeclunit | expressionstatement | terminator ), [ assignment ], terminator, [ assignment ], closebracket, scopeblock ;
 
-- basicforstatement := for, openbracket, simpledeclunit, [ expression ], terminator, ( increment_prefix | decrement_prefix | postfix ), closebracket, scopeblock ;
+- abridgedforstatement := for, openbracket, identifier, in, ternary, [ range, ternary ], closebracket, scopeblock ; (* the end of a range is not part of it *)
 
-- rangeset := int ".." int ;
+- forstatement     := basicforstatement | abridgedforstatement ;
 
-- abridgedforstatement := for, openbracket, identifier, in, ( rangeset | int ), closebracket, scopeblock ;
+- dowhilestatement := do, scopeblock, while, openbracket, assignment, closebracket, [ terminator ] ;
 
-- forstatement :=  basicforstatement | abridgedforstatement ;
+- whilestatement   := while, openbracket, assignment, closebracket, scopeblock ;
 
-- dowhilestatement := do, scopeblock, while, openbracket, logicexpression, closebracket ;
+- ifstatement      := if, openbracket, assignment, closebracket, scopeblock ;
 
-- whilestatement := while, openbracket, logicexpression, closebracket, scopeblock ;
+- elseifstatement  := elif, openbracket, assignment, closebracket, scopeblock ;
 
-- ifstatement := if, openbracket, logicexpression, closebracket, scopeblock ;
+- elsestatement    := else, scopeblock ;
 
-- elseifstatement := elif, openbracket, logicexpression, closebracket, scopeblock ;
+- caseblock        := case, assignment, cursor, { case, assignment, cursor }, { blockstatement } ; (* has to end with break, continue, retn, panic_on or eject_on *)
 
-- elsestatement := else, scopeblock ;
+- switchblock      := openbrace, { caseblock }, [ default, cursor, { blockstatement } ], closebrace ;
 
-- switchblock := openbrace { { case, logicexpression, cursor }, { blockstatement }, [ breakstatement ] }, [ default, cursor, { blockstatement }, breakstatement ], closebrace ;
+- switchstatement  := switch, openbracket, assignment, closebracket, switchblock ;
 
-- switchstatement := switch openbrackect, term, closebracket switchblock ;
-
-- breakstatement := break, terminator ;
+- breakstatement   := break, terminator ;
 
 - continuestatement := continue, terminator ;
 
-- impldefinitions := [ "init", impldefnblock ], [ "entry", openbracket, "self&", closebracket, scopeblock ], { [ visibility ], cons, "self&", cursor, identifier, fdefnbody } ;
+- pausestatement   := pause, openbracket, identifier, [ errtype ], closebracket, scopeblock, [ terminator ] ; (* only inside a `defer` block *)
 
-- implblock := openbrace, impldefinitions, closebrace, terminator ;
+- invariantstatement := [ link ], invariants, scopeblock, [ terminator ] ;
 
-- implementation := impl, [ abstract ], identifier, [ binder, identifier ], implblock ;
+- deferstatement   := defer, ( link, invariants, scopeblock | [ link ], scopeblock ), [ terminator ] ;
 
-- matchitem := (numericliteral | stringliteral | identifier | type), directed, ( openbrace, expressionset, closebrace | expressionset ) ;
-
-- matchstatement := match, openbracket, identifier, ( type [ of, identifier ] ), closebracket, openbrace, matchitem, { comma, matchitem }, closebrace ;
-
-- pausestatement := pause, openbracket, identifier, [ ".Err" ], closebracket, openbrace, { declstatement | controlstatement }, closebrace, terminator ;
-
-- invariantstatement := [ defer ], link, invariants, openbrace, { declstatement | controlstatement | flowstatement | callstatement }, closebrace, [ terminator ] ;
-
-- deferstatement := defer, openbrace, { declexpressionlist | invariantstatement | pausestatement }, closebrace, terminator ;
-
-- branchstatement := ifstatement, { elseifstatement }, { elsestatement } | switchstatement ;
+- branchstatement  := ifstatement, { elseifstatement }, [ elsestatement ] | switchstatement ;
 
 - controlstatement := branchstatement | forstatement | whilestatement | dowhilestatement ;
 
-- flowstatement :=  breakstatement | continuestatement ;
+- flowstatement    := breakstatement | continuestatement ;
 
-- modulestatement := module, cursor, string, terminator ;
+- blockstatement   := declstatement | localfunctiondefnstatement | expressionstatement | callstatement | matchstatement | controlstatement | flowstatement | invariantstatement | deferstatement | pausestatement | retnstatement | panicstatement | ejectstatement | syncstatement | releasestatement | yieldstatement ;
 
-- exportstatement := export, cursor, ( multiply | identifier, { comma, identifier } ), terminator ;
+- scopeblock       := openbrace, { blockstatement }, closebrace ;
 
-- blockstatment := declstatement | localfunctiondefnstatement | controlstatement | invariantstatement | deferstatement | retnstatement | callstatement | matchstatement ;
+(* ---- Source file ---- *)
 
-- limitedscopeblock :=  openbrace, { declstatement | controlstatement | deferstatement | retnstatement | ( limitedtrialexpression, terminator ) }, closebrace ;
+- modulestatement  := module, cursor, string, terminator ;
 
-- scopeblock := openbrace, { blockstatement | flowstatement }, closebrace ;
+- reqrstatement    := require, cursor, string, [ aliaser, identifier ], terminator ;
 
-- mainblock := begin, cursor, openbracket, declexpressionlist, closebracket, { blockstatement }, end, [ terminator ] ;
+- exportitem       := multiply | usertype | identifier ;
 
-- programblock := [ modulestatement ], { reqrstatement }, { globaldefnstatement }, [ mainblock ], { globaldefnstatement }, [ exportstatement ], EOF ;
+- exportstatement  := export, openbrace, exportitem, { comma, exportitem }, closebrace, terminator ;
 
+- effectmarker     := lt, modulo, "IO", gt ;
 
+- globalliteraldefnstatement := def, cursor, identifier, [ typename ], ternary, terminator ; (* the value has to be known while compiling *)
 
+- globalfunctiondefnstatement := def, cursor, [ effectmarker ], identifier, fdefnbody, terminator ;
 
+- globaldefnstatement := globalliteraldefnstatement | globalfunctiondefnstatement ;
 
+- impldefnstatement := visibility, cons, identifier, assignmentoperator, assignment, terminator ;
+
+- implinit         := "init", parameters, returnsignature, openbrace, { blockstatement | impldefnstatement }, closebrace ;
+
+- implentry        := "entry", openbracket, selfref, closebracket, scopeblock ;
+
+- implfunction     := [ visibility ], cons, selfref, cursor, identifier, fdefnbody, [ terminator ] ;
+
+- implementation   := impl, [ abstract ], identifier, [ binder, identifier ], openbrace, { implinit | implentry | implfunction }, closebrace, terminator ;
+
+- topleveldefn     := globaldefnstatement | implementation | [ static ], const, declsolution, { comma, declsolution }, terminator | ( structure | enumeration | traitform ), [ terminator ] ;
+
+- mainblock        := begin, cursor, parameters, returnsignature, { blockstatement }, end, [ terminator ] ;
+
+- programblock     := [ modulestatement ], { reqrstatement }, { topleveldefn }, [ mainblock ], { topleveldefn }, [ exportstatement ], EOF ;

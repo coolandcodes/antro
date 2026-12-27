@@ -1,0 +1,8 @@
+# mode: dev
+# expect: add `require: "sys.module/math";` at the top
+require: "sys.module/io";
+require: "sys.module/str";
+require: "errors.module";
+begin: (void) void
+  call: print(call: sqrt(4));
+end;

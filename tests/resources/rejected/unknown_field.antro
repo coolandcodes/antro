@@ -1,0 +1,10 @@
+# mode: dev
+# expect: its fields are name, age
+require: "sys.module/io";
+require: "sys.module/str";
+require: "errors.module";
+struct S { name .str, age .int }
+begin: (void) void
+  var s = S[name = "a", age = 1];
+  call: print(s:nme);
+end;

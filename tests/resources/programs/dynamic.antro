@@ -1,0 +1,43 @@
+require: "sys.module/io";
+require: "asserts.module";
+
+struct Point { x .int, y .int }
+
+def: add(a, b) { retn a + b; };
+
+def: describe(value .any) .str {
+  retn match (value .any) {
+    .int => f"int {value * 2}",
+    .str => f"text {value}",
+    .bool => value ? "on" : "off",
+    .Point => f"point {value:x},{value:y}",
+    .nil => "nothing",
+    .double[] => "doubles",
+    _ => "something else"
+  };
+};
+
+begin: (void) .int
+  call: print(call: add(1, 2));
+  call: print(call: add(1, 2.5));
+  call: print(call: add("a", 2));
+  call: print(call: describe(21));
+  call: print(call: describe("hi"));
+  call: print(call: describe(true));
+  call: print(call: describe(Point[x = 1, y = 2]));
+  call: print(call: describe(null));
+  call: print(call: describe(@{0.5}));
+  call: print(call: describe(@{1}));
+  call: print(call: describe(2.5));
+  var mixed .any[] = @{1, "two", null, 3.5, 'x', @{1, 2}};
+  call: print(mixed);
+  for (item in mixed) { call: printInline(f"{call: getType(item)} "); }
+  call: print("");
+  var n .int = call: add(20, 1);
+  call: print(n);
+  call: print(mixed[0] == 1);
+  call: print(mixed[1] == "two");
+  call: print(mixed[1] === mixed[0]);
+  call: print(mixed[2] == null);
+  retn 3;
+end;

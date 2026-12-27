@@ -1,0 +1,9 @@
+# mode: dev
+# expect: A function returns one value only
+require: "sys.module/io";
+require: "sys.module/str";
+require: "errors.module";
+def: f() .int { retn 1, 2; };
+begin: (void) void
+
+end;

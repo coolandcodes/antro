@@ -1,0 +1,86 @@
+# @INFO: What the C runtime offers to Antro code, one function per line:
+#
+#   module | name | parameters | return type | flags | C function
+#
+# @HINT: A name with `str::` or `Err::` is called on a value of that type, 
+# as in `call: name::trim()`. Flags:
+#
+#   io      does I/O, so its caller counts as doing I/O too
+#   panics  can start a panic
+#   fails   can fail. The C function takes an extra `AntroErr **`, and Antro code 
+#           gets it twice: `UNSAFE_name` ejects the error and `FATAL_name` panics
+#
+sys.module/io | print | .any | void | io | antro_print
+sys.module/io | printInline | .any | void | io | antro_print_inline
+sys.module/io | printError | .any | void | io | antro_print_error
+sys.module/io | readLine | | .str | io fails | antro_read_line
+sys.module/io | readFile | .str | .str | io fails | antro_read_file
+sys.module/io | writeFile | .str .str | void | io fails | antro_write_file
+sys.module/io | appendFile | .str .str | void | io fails | antro_append_file
+sys.module/io | fileExists | .str | .bool | io | antro_file_exists
+sys.module/io | deleteFile | .str | void | io fails | antro_delete_file
+
+errors.module | Error::new | .str | .Err | | antro_error_new
+core | Err::unwrap | | .Err[] | | antro_err_unwrap
+
+asserts.module | getType | .any | .str | | antro_get_type
+asserts.module | isType | .any .str | void | fails | antro_is_type
+asserts.module | assertTrue | .bool .str | void | fails | antro_assert_true
+asserts.module | assertEqual | .any .any | void | fails | antro_assert_equal
+
+sys.module/str | str::length | | .int | | antro_str_length
+sys.module/str | str::concat | .str | .str | | antro_str_concat
+sys.module/str | str::compare | .str | .int | | antro_str_compare
+sys.module/str | str::slice | .int .int | .str | panics | antro_str_slice
+sys.module/str | str::charAt | .int | .char | panics | antro_str_char_at
+sys.module/str | str::find | .str | .int | | antro_str_find
+sys.module/str | str::contains | .str | .bool | | antro_str_contains
+sys.module/str | str::startsWith | .str | .bool | | antro_str_starts_with
+sys.module/str | str::endsWith | .str | .bool | | antro_str_ends_with
+sys.module/str | str::replace | .str .str | .str | | antro_str_replace
+sys.module/str | str::split | .str | .str[] | | antro_str_split
+sys.module/str | str::trim | | .str | | antro_str_trim
+sys.module/str | str::upper | | .str | | antro_str_upper
+sys.module/str | str::lower | | .str | | antro_str_lower
+sys.module/str | str::repeat | .int | .str | | antro_str_repeat
+sys.module/str | toString | .any | .str | | antro_to_str
+sys.module/str | parseInt | .str | .int | fails | antro_parse_int
+sys.module/str | parseAtoi | .str | .int | fails | antro_parse_int
+sys.module/str | parseLong | .str | .long | fails | antro_parse_long
+sys.module/str | parseDouble | .str | .double | fails | antro_parse_double
+
+sys.module/math | abs | .double | .double | | fabs
+sys.module/math | min | .double .double | .double | | antro_min
+sys.module/math | max | .double .double | .double | | antro_max
+sys.module/math | absInt | .long | .long | | antro_abs_int
+sys.module/math | minInt | .long .long | .long | | antro_min_int
+sys.module/math | maxInt | .long .long | .long | | antro_max_int
+sys.module/math | pow | .double .double | .double | | pow
+sys.module/math | sqrt | .double | .double | | sqrt
+sys.module/math | floor | .double | .double | | floor
+sys.module/math | ceil | .double | .double | | ceil
+sys.module/math | round | .double | .double | | round
+sys.module/math | sin | .double | .double | | sin
+sys.module/math | cos | .double | .double | | cos
+sys.module/math | tan | .double | .double | | tan
+sys.module/math | asin | .double | .double | | asin
+sys.module/math | acos | .double | .double | | acos
+sys.module/math | atan | .double | .double | | atan
+sys.module/math | atan2 | .double .double | .double | | atan2
+sys.module/math | exp | .double | .double | | exp
+sys.module/math | log | .double | .double | | log
+sys.module/math | log2 | .double | .double | | log2
+sys.module/math | log10 | .double | .double | | log10
+sys.module/math | random | | .double | | antro_random
+sys.module/math | randomInt | .int .int | .int | panics | antro_random_int
+sys.module/math | toInt | .double | .int | fails | antro_to_int
+sys.module/math | toLong | .double | .long | fails | antro_to_long
+sys.module/math | toDouble | .long | .double | | antro_to_double
+
+sys.module/time | now | | .long | | antro_now
+sys.module/time | monotonic | | .long | | antro_monotonic
+sys.module/time | sleep | .long | void | io | antro_sleep
+
+sys.module/os | args | | .str[] | | antro_args
+sys.module/os | getEnv | .str | .str | fails | antro_get_env
+sys.module/os | exit | .int | void | io | antro_exit

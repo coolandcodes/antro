@@ -1,0 +1,70 @@
+require: "sys.module/io";
+
+def: BIG 2147483647;
+
+def: divide(a .int, b .int) .int { retn a / b; };
+def: remainder(a .int, b .int) .int { retn a % b; };
+def: shift(a .int, by .int) .int { retn a << by; };
+
+begin: (void)
+  # precedence
+  call: print(1 + 2 * 3 - 8 / 4);
+  call: print((1 + 2) * 3 % 5);
+  call: print(2 + 3 << 1);
+  call: print(-7 / 2);
+  call: print(-7 % 3);
+  call: print(1 < 2 && 3 >= 3 || false);
+  call: print(!true == false);
+
+  # tokenizer: these used to be read wrongly
+  var x .int = 10;
+  call: print(x -1);
+  call: print(10.5);
+  call: print(1.5-3);
+  call: print(1.5e-3);
+  call: print(0xFF);
+  call: print("a < b > c");
+
+  # whole numbers wrap around
+  var top .int = BIG;
+  top += 1;
+  call: print(top);
+  call: print(call: divide(top, -1));
+  call: print(call: remainder(top, -1));
+  call: print(call: shift(1, 33));
+  var small .uint8 = 250;
+  small += 10;
+  call: print(small);
+  var letter .char = 'A';
+  letter++;
+  call: print(letter);
+
+  # wider types
+  var wide .long = 4000000000;
+  wide = wide + x;
+  call: print(wide);
+  var share .double = x;
+  call: print(share / 4);
+  var thin .float = 0.1;
+  call: print(thin);
+  var huge .uint64 = 9223372036854775807;
+  huge = huge + 1;
+  call: print(huge);
+  call: print(huge > 5);
+
+  # compound assignment and steps
+  var n = 5;
+  n *= 3; n -= 1; n /= 2; n %= 4;
+  call: print(n);
+  call: print(n++ + ++n);
+  call: print(--n);
+  var a .int, b .int;
+  a = b = 4;
+  call: print(a + b);
+
+  # conditional values
+  var c = true;
+  call: print(c ? 1 : 2);
+  call: print(c?a:b);
+  call: print(!c ? "yes" : c ? "nested" : "no");
+end;

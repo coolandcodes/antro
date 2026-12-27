@@ -1,5 +1,6 @@
 package com.codedev.antro.compiler.frontend.ast.rules;
 
+import com.codedev.antro.compiler.frontend.lexer.Token;
 import com.codedev.antro.compiler.frontend.ast.vocabulary.Expr;
 import com.codedev.antro.compiler.frontend.ast.vocabulary.Stmt;
 
@@ -12,24 +13,20 @@ import com.codedev.antro.compiler.frontend.ast.vocabulary.Stmt;
 
 /**
  * Represents a for loop and all its parts including the statments
- * within its body.
+ * within its body. The three parts of the header can each be empty.
  */
-public class For extends Stmt {
-    private final Stmt init;
-    private final Expr cond;
-    private final Expr incrmt;
-    private final Stmt body;
+public final class For extends Stmt {
+    private final Token token;
+    private final Stmt initializer;
+    private final Expr condition;
+    private final Expr increment;
+    private final Block body;
 
-    /**
-     * 
-     */
-    public For(Stmt initializer, 
-                  Expr condition, 
-                  Expr increment, 
-                  Stmt body) {
-        this.init = initializer;
-        this.cond = condition;
-        this.incrmt = increment;
+    public For(Token token, Stmt initializer, Expr condition, Expr increment, Block body) {
+        this.token = token;
+        this.initializer = initializer;
+        this.condition = condition;
+        this.increment = increment;
         this.body = body;
     }
 
@@ -38,19 +35,31 @@ public class For extends Stmt {
         return visitor.visitFor(this);
     }
 
+    @Override
+    public Token getAnchor() {
+        return token;
+    }
+
+    public final Token getToken() {
+        return token;
+    }
+
+    /** Can be null. */
     public final Stmt getInitializer() {
-        return init;
+        return initializer;
     }
 
+    /** Can be null. */
     public final Expr getCondition() {
-        return cond.clone();
+        return condition;
     }
 
+    /** Can be null. */
     public final Expr getIncrement() {
-        return incrmt.clone();
+        return increment;
     }
 
-    public final Stmt getBody() {
+    public final Block getBody() {
         return body;
     }
 }

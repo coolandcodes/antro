@@ -11,39 +11,27 @@ import com.codedev.antro.compiler.frontend.ast.vocabulary.Expr;
  */
 
 /**
- * Represents a variable access expression (e.g., 'x' or 'myVar').
- * It stores the name token which is used to look up the variable's value 
- * in the current scope during evaluation.
+ * Represents a variable access expression (e.g., `x` or `myVar`).
+ * It stores the name token which is used to look up the variable.
  */
-public class Variable extends Expr {
-    private final Token name;
-    private final String kind;
+public final class Variable extends Expr {
+    private final Token identifier;
 
-    /**
-     * Constructs a new Variable expression.
-     * 
-     * @param name The identifier token for the variable.
-     * @param kind The kind of identifier ("var" , "const", "static const").
-     */
-    public Variable(Token name, String kind) {
-        this.name = name;
-        this.kind = kind;
+    public Variable(Token identifier) {
+        this.identifier = identifier;
     }
 
-    /**
-     * Implements the Visitor pattern hook.
-     * Dispatches the call to the visitor's specific visitVariable method.
-     */
     @Override
     public <R> R accept(Expr.Visitor<R> visitor) {
         return visitor.visitVariable(this);
     }
 
-    /**
-     * Returns the name token of the variable.
-     * Use this in the visitor to get the variable's identifier string.
-     */
+    @Override
+    public Token getAnchor() {
+        return identifier;
+    }
+
     public final Token getIdentifier() {
-        return name.clone();
+        return identifier;
     }
 }

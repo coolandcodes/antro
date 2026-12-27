@@ -1,0 +1,9 @@
+# mode: dev
+# expect: is missing `age`
+require: "sys.module/io";
+require: "sys.module/str";
+require: "errors.module";
+struct S { name .str, age .int }
+begin: (void) void
+  var s = S[name = "a"];
+end;

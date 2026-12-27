@@ -1,0 +1,8 @@
+require: "../names";
+struct Circle { radius .double, label .str }
+enum Size { SMALL, LARGE }
+def: LIMIT 10;
+def: helper(r .double) .double { retn r * r; };
+def: circleOf(r .double) .Circle { retn Circle[radius = r, label = call: greet("c")]; };
+def: area(c .Circle) .double { retn 3.0 * call: helper(c:radius); };
+export { .Circle, .Size, Size, circleOf, area, LIMIT };

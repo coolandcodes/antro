@@ -1,0 +1,81 @@
+require: "sys.module/io";
+
+def: classify(n .int) .str {
+  if (n < 0) { retn "negative"; }
+  elif (n == 0) { retn "zero"; }
+  else { retn "positive"; }
+};
+
+def: name(n .int) .str {
+  var result = "";
+  switch (n) {
+    case 1: case 2:
+      result = "low";
+      break;
+    case 3:
+      if (n == 3) { result = "three"; break; }
+      result = "never";
+      break;
+    default:
+      retn "other";
+  }
+  retn result;
+};
+
+def: firstOver(limit .int) .int {
+  for (var i = 0; ; i++) {
+    if (i * i > limit) { retn i; }
+  }
+};
+
+def: fib(n .int) .int { retn n < 2 ? n : call: fib(n - 1) + call: fib(n - 2); };
+
+begin: (void)
+  for (n in @{-5, 0, 7}) { call: print(call: classify(n)); }
+  for (n in 1..5) { call: print(call: name(n)); }
+  call: print(call: firstOver(50));
+  call: print(call: fib(20));
+
+  var total = 0;
+  for (var i = 0; i < 10; i = i + 1) {
+    if (i % 2 == 0) { continue; }
+    if (i > 7) { break; }
+    total += i;
+  }
+  call: print(total);
+
+  var turns = 0;
+  do { turns++; if (turns == 2) { continue; } } while (turns < 3);
+  call: print(turns);
+
+  while (true) { turns--; if (turns < 0) { break; } }
+  call: print(turns);
+
+  for (i in 3) {
+    for (j in 0..3) {
+      if (j > i) { break; }
+      call: printInline(f"{i}{j} ");
+    }
+  }
+  call: print("");
+
+  var label = match (total .int) { 16 => "sixteen", 17 => "seventeen", _ => "else" };
+  call: print(label);
+
+  var twice (n .int) .int { retn n * 2; }
+  call: print(call: twice(21));
+
+  # a `break` inside a `match` item leaves the loop around it
+  for (;;) {
+    turns++;
+    match (turns .int) {
+      3 => { break; },
+      _ => { call: printInline("."); }
+    }
+  }
+  call: print(turns);
+
+  const late .int;
+  if (turns > 1) { late = 1; } else { late = 2; }
+  call: print(late);
+end;

@@ -1,0 +1,10 @@
+# mode: dev
+# expect: `trait` declarations are parsed but cannot be compiled yet
+require: "sys.module/io";
+require: "sys.module/str";
+require: "errors.module";
+trait Person { isOld .bool, walk (void) void ->> .Err };
+impl abstract Me on Person { init ($age .uint8) void { priv |> age = $age; } entry (self&) { call: self::walk() -> eject_on e; } priv |> self&: walk (void) void ->> .Err { call: print("walk"); } };
+begin: (void) void
+
+end;

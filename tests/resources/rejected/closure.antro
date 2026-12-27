@@ -1,0 +1,10 @@
+# mode: dev
+# expect: cannot use `x` from the function around it yet
+require: "sys.module/io";
+require: "sys.module/str";
+require: "errors.module";
+begin: (void) void
+  var x = 1;
+  var f () .int { retn x; }
+  call: print(call: f());
+end;

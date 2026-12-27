@@ -1,0 +1,9 @@
+# mode: dev
+# expect: `MAX` cannot be changed after it has a value
+require: "sys.module/io";
+require: "sys.module/str";
+require: "errors.module";
+def: MAX 1;
+begin: (void) void
+  MAX = 2;
+end;

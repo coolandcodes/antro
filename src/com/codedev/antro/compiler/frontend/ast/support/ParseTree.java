@@ -10,12 +10,16 @@ import com.codedev.antro.compiler.frontend.ast.rules.Program;
  */
 
 /**
- * 
+ * The result of parsing one source file.
  */
 public class ParseTree {
-  private Program root = null;
+  private final Program root;
   
   public ParseTree (Program prog) {
     this.root = prog;
+  }
+
+  public final Program getRoot () {
+    return root;
   }
 }

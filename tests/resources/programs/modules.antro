@@ -1,0 +1,13 @@
+package: "modules";
+require: "sys.module/io";
+require: "shapes/circle";
+require: "shapes/names" as names;
+
+begin: (void)
+  var c .Circle = call: circleOf(2);
+  call: print(call: area(c));
+  call: print(call: names::greet("circle"));
+  call: print(names:GREETING);
+  call: print(LIMIT);
+  call: print(Size:LARGE == Size:LARGE);
+end;

@@ -1,9 +1,8 @@
 package com.codedev.antro.compiler.frontend.ast.rules;
 
 import java.util.List;
-import java.util.Collections;
 
-import com.codedev.antro.compiler.frontend.ast.vocabulary.Expr;
+import com.codedev.antro.compiler.frontend.lexer.Token;
 import com.codedev.antro.compiler.frontend.ast.vocabulary.Stmt;
 
 /*
@@ -14,33 +13,44 @@ import com.codedev.antro.compiler.frontend.ast.vocabulary.Stmt;
  */
 
 /**
- * 
+ * Represents the entry point: `begin: (void) ... end;`.
  */
-public class MainBlock extends Stmt {
-    private List<Token> params = Collections.emptyList();
-    private List<Stmt> body = Collections.emptyList();
+public final class MainBlock extends Stmt {
+    private final Token token;
+    private final List<Parameter> parameters;
+    private final ReturnSignature returnSignature;
+    private final Block body;
 
-    /**
-     * Constructs a new Main function (entry point)
-     * 
-     * @param _params the params for the main function.
-     * @param _body the body of statements for the main function.
-     */
-    public MainBlock (List<Token> _params, List<Stmt> _body) {
-        this.params = _params;
-        this.body = _body;
+    public MainBlock(Token token, List<Parameter> parameters, ReturnSignature returnSignature, Block body) {
+        this.token = token;
+        this.parameters = List.copyOf(parameters);
+        this.returnSignature = returnSignature;
+        this.body = body;
     }
 
     @Override
     public <R> R accept(Stmt.Visitor<R> visitor) {
-        return visitor.visitMain(this);
+        return visitor.visitMainBlock(this);
     }
 
-    public final List<Token> getParameters () {
-        return params;
+    @Override
+    public Token getAnchor() {
+        return token;
     }
 
-    public final List<Stmt> getBody () {
+    public final Token getToken() {
+        return token;
+    }
+
+    public final List<Parameter> getParameters() {
+        return parameters;
+    }
+
+    public final ReturnSignature getReturnSignature() {
+        return returnSignature;
+    }
+
+    public final Block getBody() {
         return body;
     }
 }

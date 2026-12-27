@@ -1,0 +1,9 @@
+# mode: dev
+# expect: `f` takes 1 argument, but this call has 2
+require: "sys.module/io";
+require: "sys.module/str";
+require: "errors.module";
+def: f(a .int) void { };
+begin: (void) void
+  call: f(1, 2);
+end;

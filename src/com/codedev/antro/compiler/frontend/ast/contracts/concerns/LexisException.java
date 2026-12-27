@@ -1,4 +1,4 @@
-package com.codedev.antro.compiler.frontend.contracts.concerns;
+package com.codedev.antro.compiler.frontend.ast.contracts.concerns;
 
 /* @INFO: `RuntimeException` inheriting from `Exception` was a weird mistake! */
 /* @INFO: Also, both `RuntimeException` and `Exception` should have been abstract! */

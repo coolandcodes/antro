@@ -11,38 +11,38 @@ import com.codedev.antro.compiler.frontend.ast.vocabulary.Expr;
  */
 
 /**
- * Represents a unary expression, which consists of an operator 
- * and a single operand (e.g., -5 or !true).
+ * Represents an operation on one operand (e.g., `!x`, `-x`, `++i`, `i++`).
  */
-public class Unary extends Expr {
+public final class Unary extends Expr {
     private final Token operator;
     private final Expr right;
+    private final boolean postfix;
 
-    /**
-     * Constructs a new Unary statement
-     * 
-     * @param operator
-     * @param right
-     */
-    public Unary(Token operator, Expr right) {
+    public Unary(Token operator, Expr right, boolean postfix) {
         this.operator = operator;
         this.right = right;
+        this.postfix = postfix;
     }
 
-    /**
-     * The 'accept' method implementation for the Visitor pattern.
-     * This allows the visitor to identify this node specifically as a Unary type.
-     */
     @Override
     public <R> R accept(Expr.Visitor<R> visitor) {
         return visitor.visitUnary(this);
     }
 
+    @Override
+    public Token getAnchor() {
+        return operator;
+    }
+
     public final Token getOperator() {
-        return operator.clone();
+        return operator;
     }
 
     public final Expr getRight() {
-        return right.clone();
+        return right;
+    }
+
+    public final boolean isPostfix() {
+        return postfix;
     }
 }

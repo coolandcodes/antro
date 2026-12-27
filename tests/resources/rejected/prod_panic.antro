@@ -1,0 +1,9 @@
+# mode: prod
+# expect: `panic_on` can only be used in a `use` block
+require: "sys.module/io";
+require: "sys.module/str";
+require: "errors.module";
+def: f(e .Err) void { guard { } panic_on e; };
+begin: (void) void
+
+end;

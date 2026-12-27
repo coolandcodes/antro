@@ -1,7 +1,7 @@
 package com.codedev.antro.compiler.frontend.ast.rules;
 
 import com.codedev.antro.compiler.frontend.lexer.Token;
-import com.codedev.antro.complier.frontend.ast.vocabulary.Stmt;
+import com.codedev.antro.compiler.frontend.ast.vocabulary.Stmt;
 
 /*
  * Antro Compiler Project
@@ -11,18 +11,13 @@ import com.codedev.antro.complier.frontend.ast.vocabulary.Stmt;
  */
 
 /**
- * A concrete implementation class for the `break *;` statement.
+ * Represents `break`.
  */
-public class Break extends Stmt {
-    private final Token label;
+public final class Break extends Stmt {
+    private final Token token;
 
-    /**
-     * Constructs a new Break statement
-     * 
-     * @param label the label of the `break` statement (if any)
-     */
-    public Break(Token label) {
-        this.label = label;
+    public Break(Token token) {
+        this.token = token;
     }
 
     @Override
@@ -30,7 +25,12 @@ public class Break extends Stmt {
         return visitor.visitBreak(this);
     }
 
-    public final Token getLabel() {
-        return label;
+    @Override
+    public Token getAnchor() {
+        return token;
+    }
+
+    public final Token getToken() {
+        return token;
     }
 }

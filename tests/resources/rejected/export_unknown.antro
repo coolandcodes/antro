@@ -1,0 +1,6 @@
+# mode: dev
+# expect: cannot export `g`
+require: "sys.module/io";
+require: "sys.module/str";
+require: "errors.module";
+export { g };

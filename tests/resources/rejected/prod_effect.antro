@@ -1,0 +1,9 @@
+# mode: prod
+# expect: does I/O through `print` but is not marked for it
+require: "sys.module/io";
+require: "sys.module/str";
+require: "errors.module";
+def: EFFECTFUL_f(a .int) void { guard { } call: print(a); };
+begin: (void) void
+
+end;

@@ -1,0 +1,8 @@
+# mode: dev
+# expect: `pause` can only be used inside a `defer` block
+require: "sys.module/io";
+require: "sys.module/str";
+require: "errors.module";
+begin: (void) void
+  pause (e .Err) { };
+end;

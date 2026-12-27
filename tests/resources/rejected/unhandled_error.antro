@@ -1,0 +1,8 @@
+# mode: dev
+# expect: unhandled error from `UNSAFE_parseInt`
+require: "sys.module/io";
+require: "sys.module/str";
+require: "errors.module";
+begin: (void) void
+  var n = call: UNSAFE_parseInt("4");
+end;

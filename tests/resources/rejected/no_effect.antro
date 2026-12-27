@@ -1,0 +1,8 @@
+# mode: dev
+# expect: its value is not used
+require: "sys.module/io";
+require: "sys.module/str";
+require: "errors.module";
+begin: (void) void
+  1 + 2;
+end;

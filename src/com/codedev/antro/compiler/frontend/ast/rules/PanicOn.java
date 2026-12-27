@@ -11,26 +11,32 @@ import com.codedev.antro.compiler.frontend.ast.vocabulary.Stmt;
  */
 
 /**
- * A concrete implementation for the `panic_on *;` statement.
+ * Represents `panic_on error;`.
  */
-public class PanicOn extends Stmt {
-    private final Token errorVar;
+public final class PanicOn extends Stmt {
+    private final Token token;
+    private final Variable errorVariable;
 
-    /**
-     * Constructs a new `panic_on` statement
-     * 
-     * @param _errorVar the error variable to panic on
-     */
-    public PanicOn (Token _errorVar) {
-        this.errorVar = _errorVar;
+    public PanicOn(Token token, Variable errorVariable) {
+        this.token = token;
+        this.errorVariable = errorVariable;
     }
 
     @Override
     public <R> R accept(Stmt.Visitor<R> visitor) {
-        return visitor.visitPanic(this);
+        return visitor.visitPanicOn(this);
     }
 
-    public final Token getErrorVariable () {
-        return errorVar;
+    @Override
+    public Token getAnchor() {
+        return token;
+    }
+
+    public final Token getToken() {
+        return token;
+    }
+
+    public final Variable getErrorVariable() {
+        return errorVariable;
     }
 }

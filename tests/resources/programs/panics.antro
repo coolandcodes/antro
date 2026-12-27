@@ -1,0 +1,50 @@
+require: "sys.module/io";
+require: "sys.module/str";
+require: "errors.module";
+
+def: <%IO> FATAL_open(name .str) void {
+  defer { call: print("defer 1"); };
+  defer {
+    pause (err .Err) {
+      call: print(f"paused: {err:message}");
+      err = call: Error::new(f"cannot open {name}: {err:message}");
+    };
+    call: print("defer 2");
+  };
+  var number = call: FATAL_parseAtoi(name);
+  call: print("never printed");
+};
+
+def: <%IO> FATAL_early(leave .bool) .int {
+  if (leave) { retn 1; }
+  defer -> { call: print("only when reached"); }
+  var items = @{1, 2, 3};
+  retn items[2];
+};
+
+def: <%IO> FATAL_outside(at .int) .int {
+  var items = @{1, 2, 3};
+  defer { call: print("still runs"); };
+  retn items[at];
+};
+
+begin: (void)
+  defer {
+    pause (err .Err) {
+      for (link in call: err::unwrap()) { call: print(link:message); }
+      call: print("recovered");
+    }
+  };
+  call: print(call: FATAL_early(true));
+  call: print(call: FATAL_early(false));
+  var zero = 0;
+  var error = call: Error::new("bad number");
+  var n = call: UNSAFE_parseInt("12x") -> eject_on error -> use {
+    call: print(error:context:cause);
+    retn 7;
+  };
+  call: print(n);
+  n = call: UNSAFE_parseInt("x") -> eject_on error -> use { retn 8; };
+  call: print(n + zero);
+  call: FATAL_open("x234hdudb");
+end;

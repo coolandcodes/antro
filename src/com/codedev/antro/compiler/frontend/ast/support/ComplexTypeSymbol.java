@@ -1,10 +1,9 @@
-package com.codedev.antro.compiler.frontend.support;
+package com.codedev.antro.compiler.frontend.ast.support;
 
-import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 import com.codedev.antro.compiler.frontend.typing.TypePiece;
-import com.codedev.antro.compiler.frontend.ast.support.Symbol;
 
 /*
  * Antro Compiler Project
@@ -14,53 +13,46 @@ import com.codedev.antro.compiler.frontend.ast.support.Symbol;
  */
 
 /**
- * This represents class and struct declarations processed on the AST.
+ * This represents struct and enum declarations processed on the AST.
  */
 public final class ComplexTypeSymbol extends Symbol {
 
-    private final ComplexTypeSymbol parent;
-    private final Map<String, Symbol> members =
-        new HashMap<>();
+    // @INFO: In the order of declaration, which is also the order in memory
+    private final Map<String, TypePiece> members = new LinkedHashMap<>();
+    private final Map<String, EnumVariant> variants = new LinkedHashMap<>();
+    private final String fileName;
 
-    public ComplexTypeSymbol(
-        String name,
-        Symbol.Kind kind,
-        ComplexTypeSymbol parent
-    ) {
-        super(
-            name,
-            kind,
-            kind == Symbol.Kind.CLASS
-                ? TypePiece.classType(name)
-                : TypePiece.structType(name)
-        );
-
-        this.parent = parent;
+    public ComplexTypeSymbol(String name, Symbol.Kind kind, String fileName) {
+        super(name, kind, null);
+        this.fileName = fileName;
+        this.type = kind == Symbol.Kind.ENUM ? TypePiece.enumeration(this) : TypePiece.struct(this);
     }
 
-    public Symbol getParent() {
-        return parent;
+    public boolean defineMember(String memberName, TypePiece memberType) {
+        return members.putIfAbsent(memberName, memberType) == null;
     }
 
-    public void defineMember(Symbol symbol) {
-        members.put(symbol.getName(), symbol);
+    public TypePiece resolveMember(String memberName) {
+        return members.get(memberName);
     }
 
-    public Symbol resolveMember(String name) {
-
-        Symbol symbol = members.containsKey(name) 
-            ? members.get(name) : null;
-
-        if (symbol != null) {
-            return symbol;
-        }
-
-        return parent != null
-            ? parent.resolveMember(name)
-            : null;
-    }
-
-    public Map<String, Symbol> getMembers() {
+    public Map<String, TypePiece> getMembers() {
         return members;
+    }
+
+    public boolean defineVariant(EnumVariant variant) {
+        return variants.putIfAbsent(variant.name(), variant) == null;
+    }
+
+    public EnumVariant resolveVariant(String variantName) {
+        return variants.get(variantName);
+    }
+
+    public Map<String, EnumVariant> getVariants() {
+        return variants;
+    }
+
+    public String getFileName() {
+        return fileName;
     }
 }

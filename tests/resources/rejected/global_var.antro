@@ -1,0 +1,9 @@
+# mode: dev
+# expect: `var` cannot be used in the global scope
+require: "sys.module/io";
+require: "sys.module/str";
+require: "errors.module";
+var x = 1;
+begin: (void) void
+
+end;

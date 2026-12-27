@@ -2,6 +2,7 @@ package com.codedev.antro.compiler.frontend.ast.rules;
 
 import java.util.List;
 
+import com.codedev.antro.compiler.frontend.lexer.Token;
 import com.codedev.antro.compiler.frontend.ast.vocabulary.Expr;
 import com.codedev.antro.compiler.frontend.ast.vocabulary.Stmt;
 
@@ -15,30 +16,21 @@ import com.codedev.antro.compiler.frontend.ast.vocabulary.Stmt;
 /**
  * Represents an if statement (e.g., `if (...) { ... } else { ... }`)
  * It stores the `if` condition, the then block (i.e. a set of statments)
- * as well as the `else` block and any `else if` conditions and block. 
+ * as well as the `else` block and any `else if` conditions and block.
  */
-public class If extends Stmt {
-    private final Expr cond;
-    private final Stmt ifBrch;
-    private final List<Stmt> elIfStmts;
-    private final Stmt elseBrch;
+public final class If extends Stmt {
+    private final Token token;
+    private final Expr condition;
+    private final Block ifBranch;
+    private final List<If> elseIfBranches;
+    private final Block elseBranch;
 
-    /**
-     * Constructs a new If/ElIf/Else block set
-     * 
-     * @param condition the condtion of the `if` portion of the block set.
-     * @param ifBranch the block of statements for the `if` portion of the block set.
-     * @param elifranches a set of block for the `elif` portion of the block set.
-     * @param elseBranch the block of statements for the `else` portion of the block set.
-     */
-    public If(Expr condition, 
-                 Stmt ifBranch, 
-                 List<Stmt> elifBranches, 
-                 Stmt elseBranch) {
-        this.cond = condition;
-        this.ifBrch = ifBranch;
-        this.elIfStmts = elifBranches;
-        this.elseBrch = elseBranch;
+    public If(Token token, Expr condition, Block ifBranch, List<If> elseIfBranches, Block elseBranch) {
+        this.token = token;
+        this.condition = condition;
+        this.ifBranch = ifBranch;
+        this.elseIfBranches = List.copyOf(elseIfBranches);
+        this.elseBranch = elseBranch;
     }
 
     @Override
@@ -46,19 +38,29 @@ public class If extends Stmt {
         return visitor.visitIf(this);
     }
 
+    @Override
+    public Token getAnchor() {
+        return token;
+    }
+
+    public final Token getToken() {
+        return token;
+    }
+
     public final Expr getCondition() {
-        return cond.clone();
+        return condition;
     }
 
-    public final Stmt getIfBranch() {
-        return ifBrch;
+    public final Block getIfBranch() {
+        return ifBranch;
     }
 
-    public final List<Stmt> getElseIfBranches() {
-        return elIfStmts;
+    public final List<If> getElseIfBranches() {
+        return elseIfBranches;
     }
 
-    public final Stmt getElseBranch() {
-        return elseBrch;
+    /** Can be null. */
+    public final Block getElseBranch() {
+        return elseBranch;
     }
 }

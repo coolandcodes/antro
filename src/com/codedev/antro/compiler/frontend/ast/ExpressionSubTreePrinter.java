@@ -1,15 +1,10 @@
 package com.codedev.antro.compiler.frontend.ast;
 
-import com.codedev.antro.compiler.frontend.lexer.Token;
-import com.codedev.antro.compiler.frontend.ast.vocabulary.Expr;
-import com.codedev.antro.compiler.frontend.ast.vocabulary.Stmt;
+import java.util.List;
+import java.util.StringJoiner;
 
-import com.codedev.antro.comipler.frontend.ast.rules.Binary;
-import com.codedev.antro.comipler.frontend.ast.rules.Unary;
-import com.codedev.antro.comipler.frontend.ast.rules.Literal;
-import com.codedev.antro.comipler.frontend.ast.rules.Variable;
-import com.codedev.antro.comipler.frontend.ast.rules.Assignment;
-import com.codedev.antro.comipler.frontend.ast.rules.Call;
+import com.codedev.antro.compiler.frontend.ast.rules.*;
+import com.codedev.antro.compiler.frontend.ast.vocabulary.Expr;
 
 /*
  * Antro Compiler Project
@@ -19,52 +14,101 @@ import com.codedev.antro.comipler.frontend.ast.rules.Call;
  */
 
 /**
- * A ancillary artifact for printing the contents of an AST sub tree
+ * Prints an expression with explicit grouping, operator first
+ * (e.g., `1 + 2 * 3` becomes `(+ 1 (* 2 3))`).
  */
 public class ExpressionSubTreePrinter implements Expr.Visitor<String> {
-    
+
     public String print(Expr expr) {
-        return expr.accept(this);
+        return expr == null ? "" : expr.accept(this);
+    }
+
+    private String group(String head, Expr... parts) {
+        StringJoiner joiner = new StringJoiner(" ", "(", ")");
+        joiner.add(head);
+        for (Expr part : parts) {
+            if (part != null) joiner.add(print(part));
+        }
+        return joiner.toString();
+    }
+
+    private String group(String head, List<Expr> parts) {
+        return group(head, parts.toArray(new Expr[0]));
     }
 
     @Override
     public String visitBinary(Binary expr) {
-        Token operator = expr.getOperator();
-        return "\t (" + operator.getImage() + " " + 
-               expr.getLeft().accept(this) + " " + 
-               expr.getRight().accept(this) + ")";
+        return group(expr.getOperator().getImage(), expr.getLeft(), expr.getRight());
     }
 
     @Override
     public String visitUnary(Unary expr) {
-        Token operator = expr.getOperator();
-        return "\t (" + operator.getImage() + " " + 
-               expr.getRight().accept(this) + ")" ;
+        String image = expr.getOperator().getImage();
+        return group(expr.isPostfix() ? "postfix" + image : image, expr.getRight());
     }
 
     @Override
     public String visitLiteral(Literal expr) {
-        Object value = expr.getValue();
-        return "\t\t (" + value.toString() + ")" ;
+        return expr.getFormat().equals(".str") ? "\"" + expr.getValue() + "\"" : String.valueOf(expr.getValue());
+    }
+
+    @Override
+    public String visitFormattedString(FormattedString expr) {
+        return group("f", expr.getParts());
     }
 
     @Override
     public String visitVariable(Variable expr) {
-        Token identifier = expr.getIdentifier();
-        return "\t\t (" + identifier.getImage() + ")" ;
+        return expr.getIdentifier().getImage();
     }
 
-     @Override
+    @Override
+    public String visitFieldAccess(FieldAccess expr) {
+        return print(expr.getTarget()) + ":" + expr.getField().getImage();
+    }
+
+    @Override
+    public String visitIndex(Index expr) {
+        return print(expr.getTarget()) + "[" + print(expr.getPosition()) + "]";
+    }
+
+    @Override
     public String visitAssignment(Assignment expr) {
-        Token operator = expr.getOperator();
-        return "\t (" + operator.getImage() + " " +
-               expr.getLeft().getImage() + " " + 
-               expr.getRight().accept(this) + ")";
+        return group(expr.getOperator().getImage(), expr.getLeft(), expr.getRight());
     }
 
-     @Override
+    @Override
+    public String visitTernary(Ternary expr) {
+        return group("?", expr.getCondition(), expr.getThenValue(), expr.getElseValue());
+    }
+
+    @Override
     public String visitCall(Call expr) {
-        return "\t (" + expr.getCallee().accept(this) + " " +
-                expr.getArguments().accept(this) + ")";
+        String prefix = expr.getCallee() == null ? "" : print(expr.getCallee()) + "::";
+        return group("call " + prefix + expr.getIdentifier().getImage(), expr.getArguments());
+    }
+
+    @Override
+    public String visitTrial(Trial expr) {
+        return group("trial", expr.getPrefix(), expr.getCallExpression(), expr.getEjectVariable());
+    }
+
+    @Override
+    public String visitArrayLiteral(ArrayLiteral expr) {
+        return group("@", expr.getElements());
+    }
+
+    @Override
+    public String visitStructLiteral(StructLiteral expr) {
+        StringJoiner joiner = new StringJoiner(" ", print(expr.getTypeName()) + "[", "]");
+        for (FieldInit field : expr.getFields()) {
+            joiner.add((field.name() == null ? "" : field.name().getImage() + "=") + print(field.value()));
+        }
+        return joiner.toString();
+    }
+
+    @Override
+    public String visitMatch(Match expr) {
+        return group("match", expr.getSubject());
     }
 }

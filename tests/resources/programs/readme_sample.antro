@@ -1,0 +1,59 @@
+	require: "sys.module/io"; # `print(...)` is defined here
+	require: "asserts.module"; # `UNSAFE_isType(...)` is defined here
+	require: "errors.module"; # `.Err` trait + the `Error` impl is defined here
+
+	def: MAX 200;
+
+	begin: (void) void ->> .Err
+	  var error = call: Error::new("Program crashed");
+	  
+	  var ty = call: UNSAFE_factorUpBy2(MAX) -> eject_on error -> use {
+ 	    if (error:isEjected) {
+	      call: print(f"{error:message} - {error:context:cause}");
+	    }
+		
+  	    call: print("A fatal error occurred");
+		
+		panic_on error;
+	  };
+	  
+	  call: print(f"{ty}");
+	end;
+
+	def: UNSAFE_factorUpBy2(x .int) .int ->> .Err {
+	  var y, g = true;
+	  var error = call: Error::new("could not factor value by 2");
+
+	   if (x > 0) {
+	     y = (x / 2) * 4;
+	   } else {
+	     g = false;
+	   }
+
+	    y = call: UNSAFE_convertToFactor(g, x) -> eject_on error;
+	    retn y;
+	};
+
+	def: <%IO> UNSAFE_convertToFactor(c .bool, d .int) .int ->> .Err {
+	  var error_message_prefix = "Argument type error: ";
+
+	  defer -> guard {
+	    call: print("leaving `UNSAFE_convertToFactor(...)` function");
+	  }
+
+	  guard {
+	     error_message_prefix += "calling `UNSAFE_convertToFactor(..)` ~ ";
+	     var next_error_message = "";
+	     var error_message = error_message_prefix + "`c` is not a boolean";
+	
+	     var error = call: Error::new(error_message);
+	     call: UNSAFE_isType(c, "boolean") -> eject_on error;
+	
+	     next_error_message = error_message_prefix + "`d` is not a number";
+	
+	     var _error = call: Error::new(next_error_message);
+	     call: UNSAFE_isType(d, "number") -> eject_on _error;
+	  }
+
+	  retn c ? d * 2 : 0; # ternary operator
+	};

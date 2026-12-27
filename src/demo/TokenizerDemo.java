@@ -1,6 +1,9 @@
 package demo;
 
-import com.codedev.antro.compiler.frontend.*;
+import com.codedev.antro.compiler.frontend.Tokenizer;
+import com.codedev.antro.compiler.frontend.ast.contracts.concerns.LexisException;
+import com.codedev.antro.compiler.frontend.lexer.LexemeQueue;
+import com.codedev.antro.compiler.frontend.lexer.Token;
 
 import java.io.FileReader;
 import java.io.BufferedReader;
@@ -19,30 +22,7 @@ public class TokenizerDemo {
 
      public static void main(String[] args) {
 
-          boolean errorCaught = false;
           LexemeQueue sharedQueue = new LexemeQueue(10);
-
-
-          try (BufferedReader reader = new BufferedReader(new FileReader("../../basic_program.antro"), 1000)) {
-
-               try {
-               
-                    Tokenizer tokenizer = new Tokenizer(reader, sharedQueue);
-               
-                    tokenizer.FATAL_tokenize();
-               
-               } catch (LexisException e) {
-                    errorCaught = true;
-                    System.err.println("Failed to complete lexical analysis; reason: " + e.getMessage());
-               }
-          } catch (IOException e) {
-               errorCaught = true;
-               System.err.println("Failed to read the antro source file: " + e.getMessage());
-          } 
-
-          if (errorCaught) {
-               return;
-          }
 
           Thread spawn = new Thread(() -> {
                while (!Thread.currentThread().isInterrupted()) {
@@ -50,7 +30,10 @@ public class TokenizerDemo {
                          if (!sharedQueue.hasMoreTokens()) {
                               break;
                          }
-                         Token t = sharedQueue.pullNextToken();
+                         Token t = sharedQueue.pullNextToken(true);
+                         if (sharedQueue.isEOFToken(t)) {
+                              break;
+                         }
                          System.out.println("Token image: " + t.getImage() + "; Token line number: " + t.getLineNumber());
                     } catch (InterruptedException ex) {
                          Thread.currentThread().interrupt();
@@ -60,7 +43,19 @@ public class TokenizerDemo {
                }
           });
 
+          /* @HINT: The consumer has to run before the tokenizer, or the tokenizer waits forever on a full queue */
           spawn.start();
+
+          String path = args.length > 0 ? args[0] : "basic_program.antro";
+
+          try (BufferedReader reader = new BufferedReader(new FileReader(path), 1000)) {
+               new Tokenizer(reader, sharedQueue).FATAL_tokenize();
+          } catch (LexisException e) {
+               System.err.println("Failed to complete lexical analysis; reason: " + e.getMessage());
+          } catch (IOException e) {
+               System.err.println("Failed to read the antro source file: " + e.getMessage());
+               spawn.interrupt();
+          }
 
           try {
                spawn.join();

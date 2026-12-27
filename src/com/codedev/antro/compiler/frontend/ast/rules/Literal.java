@@ -13,49 +13,39 @@ import com.codedev.antro.compiler.frontend.ast.vocabulary.Expr;
 /**
  * A Literal expression represents a constant value in the source code,
  * such as a number, a string, or a boolean (e.g., 42, "hello", or true).
+ * The format is the built-in type of the literal (e.g., `.int`).
  */
-public class Literal extends Expr {
+public final class Literal extends Expr {
+    private final Token token;
     private final Object value;
-    private final String format; 
+    private final String format;
 
-    /**
-     * Constructs a new Literal expression.
-     * 
-     * @param value The actual runtime value of the literal.
-     */
-    public Literal(Object value, String format) {
+    public Literal(Token token, Object value, String format) {
+        this.token = token;
         this.value = value;
         this.format = format;
     }
 
-    /**
-     * The 'accept' method implementation for the Visitor pattern.
-     * Dispatches the call to the visitor's 'visitLiteral' method.
-     */
     @Override
     public <R> R accept(Expr.Visitor<R> visitor) {
         return visitor.visitLiteral(this);
     }
 
+    @Override
+    public Token getAnchor() {
+        return token;
+    }
+
+    public final Token getToken() {
+        return token;
+    }
+
+    /** Can be null. */
+    public final Object getValue() {
+        return value;
+    }
+
     public final String getFormat() {
         return format;
     }
-
-    public final Object getValue() {
-        try {
-            return value.clone();
-        } catch (CloneNotSupportedException e) {
-            return value;
-        }
-    }
 }
-
-/*
-
-Expr left = new Literal(123.0);
-Expr right = new Literal("abc");
-Token operator = new Token(TokenType.PLUS, "+", null, 1);
-
-Expr result = new Binary(left, operator, right);
-
- */

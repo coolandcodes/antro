@@ -1,0 +1,4 @@
+def: GREETING "hello ";
+def: helper(name .str) .str { retn GREETING + name; };
+def: greet(name .str) .str { retn call: helper(name); };
+export { greet, GREETING };

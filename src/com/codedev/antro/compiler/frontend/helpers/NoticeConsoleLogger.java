@@ -20,8 +20,10 @@ public class NoticeConsoleLogger {
         DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss.SSS");
 
     /**
-     * Prints a formatted message to the standard output.
-     * * @param message The text to display in the console.
+     * Prints a formatted message to the standard error stream, so that
+     * it never mixes with the output of a compiled program.
+     *
+     * @param message The text to display in the console.
      */
     public static boolean logMessage(String prefix, String message) {
         String timestamp = LocalDateTime.now().format(formatter);
@@ -29,9 +31,9 @@ public class NoticeConsoleLogger {
         if (prefix == null) return false;
         if (message == null) return false;
         
-        // Using System.out.println ensures the output is flushed 
+        // Using System.err.println ensures the output is flushed 
         // and thread-safe for simple console logging.
-        System.out.println("[" + timestamp + "]:[NOTICE]:["+ prefix.upper() +"] >> " + message);
+        System.err.println("[" + timestamp + "]:[NOTICE]:["+ prefix.toUpperCase() +"] >> " + message);
         return true;
     }
 }

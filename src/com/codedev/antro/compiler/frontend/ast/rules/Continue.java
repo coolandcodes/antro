@@ -11,18 +11,13 @@ import com.codedev.antro.compiler.frontend.ast.vocabulary.Stmt;
  */
 
 /**
- * A concrete implementation class for the `continue *;` statement.
+ * Represents `continue`.
  */
-public class Continue extends Stmt {
-    private final Token label;
+public final class Continue extends Stmt {
+    private final Token token;
 
-    /**
-     * Constructs a new Continue statement
-     * 
-     * @param label the label of the `continue` statement (if any)
-     */
-    public Continue(Token label) {
-        this.label = label;
+    public Continue(Token token) {
+        this.token = token;
     }
 
     @Override
@@ -30,7 +25,12 @@ public class Continue extends Stmt {
         return visitor.visitContinue(this);
     }
 
-    public final Token getLabel() {
-        return label;
+    @Override
+    public Token getAnchor() {
+        return token;
+    }
+
+    public final Token getToken() {
+        return token;
     }
 }

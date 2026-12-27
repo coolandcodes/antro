@@ -1,0 +1,11 @@
+Shape_2D Shape_2D:Circle 81.71275589999998
+Shape_2D Shape_2D:Rectangle 50.4
+`areaOfShape(...)` called with no way to handle: Shape_2D
+Shape_2D Shape_2D:Square -1.0
+Shape_2D Shape_2D:Triangle 6.930000000000001
+sinking
+Patrick A23
+13
+1
+2
+exit 2

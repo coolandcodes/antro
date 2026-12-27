@@ -1,23 +1,35 @@
 package com.codedev.antro.compiler.entry.cli;
 
-import com.codedev.antro.compiler.frontend.*; /* @HINT: provisions: LexemeQueue, Tokenizer, Parser, Program, LexisException, ParseException */
 import com.codedev.antro.compiler.backend.codegen.LlvmIRComposer;
+import com.codedev.antro.compiler.backend.codegen.NativeBuilder;
+
+import com.codedev.antro.compiler.frontend.analysis.DefiniteAssignment;
+import com.codedev.antro.compiler.frontend.analysis.EffectAnalyzer;
+import com.codedev.antro.compiler.frontend.analysis.SafeReturn;
+import com.codedev.antro.compiler.frontend.modules.CompilationUnit;
+import com.codedev.antro.compiler.frontend.modules.ModuleLoader;
+import com.codedev.antro.compiler.frontend.modules.RuntimeLibrary;
+import com.codedev.antro.compiler.frontend.typing.BuildMode;
+import com.codedev.antro.compiler.frontend.typing.DiagnosticBag;
+import com.codedev.antro.compiler.frontend.typing.SemanticModel;
+import com.codedev.antro.compiler.frontend.typing.TypeChecker;
+import com.codedev.antro.compiler.frontend.typing.TypeDiagnostic;
 
 import picocli.CommandLine;
 import picocli.CommandLine.Command;
 import picocli.CommandLine.Option;
 import picocli.CommandLine.Parameters;
 
-import java.io.BufferedReader;
-import java.io.File;
-import java.io.FileReader;
 import java.io.IOException;
 
-import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 
-import java.util.StringJoiner;
+import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.Callable;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
 
 /*
  * Antro Compiler Project
@@ -34,11 +46,22 @@ import java.util.concurrent.atomic.AtomicBoolean;
         description = "Compiles Antro source files from the CLI.")
 public class Main implements Callable<Integer> {
 
-    @Option(names = {"-z", "--build-mode"}, defaultValue = "dev", description = "The mode that determines which checks `antroc` must ignore or enforce.")
+    private static final long COMPILER_STACK_BYTES = 512L * 1024 * 1024;
+
+    @Option(names = {"-z", "--build-mode"}, defaultValue = "dev", description = "The mode that determines which checks `antroc` must ignore or enforce: dev or prod (default: dev).")
     private String buildMode;
 
+    @Option(names = {"-o", "--output"}, description = "Where to put the executable (default: the name of the source file).")
+    private Path output;
+
+    @Option(names = {"--emit-ir"}, description = "Stop after writing the LLVM IR (.ll) file.")
+    private boolean emitIrOnly;
+
+    @Option(names = {"--clang"}, defaultValue = "clang", description = "The clang to build with (default: clang).")
+    private String clang;
+
     @Parameters(index = "0", description = "The source file to run.", arity = "0..1")
-    private File sourceFile;
+    private Path sourceFile;
 
     @Override
     public Integer call() throws Exception {
@@ -46,7 +69,27 @@ public class Main implements Callable<Integer> {
             runRepl();
             return 0;
         }
-        return runFile(sourceFile);
+        return runWithLargeStack(() -> runFile(sourceFile));
+    }
+
+    /**
+     * @HINT: The compiler walks the AST recursively, and a long expression such 
+     * as `a + b + c + ...` makes a tree that is as deep as the expression is 
+     * long. The default stack of a thread is too small for generated code.
+     */
+    private int runWithLargeStack(Callable<Integer> work) throws Exception {
+        FutureTask<Integer> task = new FutureTask<>(work);
+        Thread thread = new Thread(null, task, "antroc-compiler", COMPILER_STACK_BYTES);
+        thread.start();
+        try {
+            return task.get();
+        } catch (ExecutionException ex) {
+            if (ex.getCause() instanceof StackOverflowError) {
+                System.err.println("The source file has an expression that is too long to compile");
+                return 1;
+            }
+            throw ex.getCause() instanceof Exception cause ? cause : ex;
+        }
     }
 
     private void runRepl() {
@@ -55,134 +98,94 @@ public class Main implements Callable<Integer> {
     }
 
     /** @return process exit code (0 on success). */
-    private int runFile(File file) throws Exception {
-        if (!file.isFile() || !file.canRead()) {
+    private int runFile(Path file) throws Exception {
+        BuildMode mode;
+        try {
+            mode = BuildMode.of(buildMode);
+        } catch (IllegalArgumentException ex) {
+            System.err.println("Unknown build mode: " + buildMode + " (expected dev or prod)");
+            return 2;
+        }
+        if (!Files.isRegularFile(file) || !Files.isReadable(file)) {
             System.err.println("Cannot read source file: " + file);
             return 1;
         }
 
-        System.out.println("Starting `antroc`...");
-        System.out.println("Compiling: " + file.getName());
+        // @INFO: [Lexer -> Parser -> Scope and types -> Definite assignment -> Safe return -> Effects -> LLVM IR -> clang]
 
-        // @INFO: [Lexer -> Parser -> Code Generator]
-        // Lexer runs on its own thread (producer); parser runs on this thread (consumer).
+        DiagnosticBag diagnostics = new DiagnosticBag();
+        RuntimeLibrary library = new RuntimeLibrary();
+        ModuleLoader loader = new ModuleLoader(library, diagnostics);
 
-        final String buildName = getFileNameWithoutExtension(file);
-        final File irFile = new File(buildName + ".ll");
-        // Never let clang's -o overwrite the source file (e.g. extension-less sources)
-        final String exeName = buildName.equals(file.getName()) ? buildName + ".out" : buildName;
-
-        final AtomicBoolean lexFailed = new AtomicBoolean(false);
-        final LexemeQueue sharedQueue = new LexemeQueue(10);
-
-        Thread lexerThread = new Thread(() -> {
-            try (BufferedReader reader =
-                         new BufferedReader(new FileReader(file, StandardCharsets.UTF_8), 1000)) {
-                new Tokenizer(reader, sharedQueue).FATAL_tokenize();
-            } catch (LexisException lexerError) {
-                lexFailed.set(true);
-                System.err.println("Failed to complete lexical analysis; reason: " + lexerError.getMessage());
-            } catch (IOException ioError) {
-                lexFailed.set(true);
-                System.err.println("Failed to read the antro source file: " + ioError.getMessage());
-            } catch (RuntimeException ex) {
-                lexFailed.set(true);
-                System.err.println("Unexpected lexer failure: " + ex.getMessage());
-            } finally {
-                // @NOTE: `LexemeQueue` instance exposes an idempotent end-of-stream signal
-                // so the parser can never block forever (in an endless loop) even by accident.
-                try {
-                    sharedQueue.signalEndOfStream();
-                } catch (InterruptedException e) { 
-                    Thread.currentThread().interrupt();
-                }
-            }
-        }, "antroc-lexer");
-
-        lexerThread.start();
-
-        Program ast = null;
-        ParseException parseError = null;
-
+        List<CompilationUnit> units;
         try {
-            /* @HINT: Parser consumes tokens while the lexer is still producing them */
-            try (Parser syntaxChecker = new Parser(sharedQueue)) {
-                ast = syntaxChecker.parseProgram();
-            } catch (ParseException er) {
-                parseError = er;
-            }
-
-            if (parseError != null) {
-                /* @HINT: Unblock the lexer if stuck on a full queue or parser halted */
-                lexerThread.interrupt();
-            }
-
-            try {
-                lexerThread.join();
-            } catch (InterruptedException exp) {
-                Thread.currentThread().interrupt();
-                System.err.println("Terminating `antroc`...");
-                return 130;
-            }
-        } finally {
-            if (lexerThread.isAlive()) {
-                /* @HINT: Cooperative cancellation on any clean exit */
-                lexerThread.interrupt();
-            }
-        }
-
-        
-        if (lexFailed.get()) {
-            /* @HINT:
-            
-                The lexer already reported its own error to stderr; 
-                error should reflect in exit code.
-            */
+            units = loader.load(file);
+        } catch (IOException ex) {
+            System.err.println("Failed to read the antro source file: " + ex.getMessage());
             return 1;
         }
 
-        if (parseError != null && ast == null) {
-            StringJoiner joiner = new StringJoiner("\n\r");
-            for (Exception excep: parseError.getExceptions()) {
-                if (excep != null && excep.getMessage() != null) {
-                    joiner.add(excep.getMessage());
-                }
+        SemanticModel model = null;
+        if (!diagnostics.hasErrors()) {
+            model = new TypeChecker(units, library, mode, diagnostics).check();
+            /* @HINT: The later stages rely on every name and type being known */
+            if (!diagnostics.hasErrors()) {
+                new DefiniteAssignment(model, diagnostics).check();
+                new SafeReturn(model, diagnostics).check();
             }
-            System.err.println(
-                "Failed to complete syntactic analysis; reasons: \n\r\n\r" + parseError.getMessage() + ",\n\r" + joiner.toString()
-            );
+            new EffectAnalyzer(model, mode, diagnostics).check();
+        }
+
+        for (TypeDiagnostic diagnostic : diagnostics.getAll()) {
+            System.err.println(diagnostic.render(loader.getSourceLines(diagnostic.getFileName())));
+        }
+        if (diagnostics.hasErrors()) {
+            long count = diagnostics.getAll().stream()
+                .filter(diagnostic -> diagnostic.getSeverity() == TypeDiagnostic.Severity.ERROR).count();
+            System.err.println("compilation failed with " + count + (count == 1 ? " error" : " errors"));
             return 1;
         }
 
-        try (LlvmIRComposer composer = new LlvmIRComposer("antro_entry")) {
-            composer.generateFrom(ast);
-            composer.verifyAndEmitIR(irFile.getPath());
+        String buildName = getFileNameWithoutExtension(file);
+        Path executable = output != null ? output : Path.of(executableName(file, buildName));
+        Path irFile = output != null ? output.resolveSibling(output.getFileName() + ".ll") : Path.of(buildName + ".ll");
+        boolean canRun;
+
+        try (LlvmIRComposer composer = new LlvmIRComposer(buildName)) {
+            canRun = composer.generateFrom(units, model);
+            composer.verifyAndEmitIR(irFile.toString());
+        } catch (UnsupportedOperationException | IllegalStateException ex) {
+            System.err.println("Failed to generate code: " + ex.getMessage());
+            return 1;
+        }
+
+        if (emitIrOnly) return 0;
+        if (!canRun) {
+            System.err.println("note: " + file + " has no `begin` block, so there is no program to build; wrote " + irFile + " only");
+            return 0;
         }
 
         /* @HINT: Compile IR to native executable with clang */
         try {
-            int clangExit = new ProcessBuilder("clang", irFile.getPath(), "-o", exeName)
-                    .inheritIO()
-                    .start()
-                    .waitFor();
+            int clangExit = new NativeBuilder(clang, mode.isProduction()).build(irFile, executable);
             if (clangExit != 0) {
                 System.err.println("code generation for executable failed with exit code " + clangExit);
-                return clangExit;
             }
-        } catch (IOException e) {
-            System.err.println("Unable to generate executable (is it installed and on PATH?): " + e.getMessage());
+            return clangExit;
+        } catch (IOException ex) {
+            System.err.println("Unable to generate executable (is clang installed and on PATH?): " + ex.getMessage());
             return 1;
         }
-
-        return 0;
     }
 
-    private String getFileNameWithoutExtension(File file) {
-        if (file == null) {
-            return "";
-        }
+    private String executableName(Path file, String buildName) {
+        if (System.getProperty("os.name").toLowerCase(Locale.ROOT).contains("win")) return buildName + ".exe";
+        // @HINT: Never let clang's -o overwrite the source file (e.g. extension-less sources)
+        return buildName.equals(file.getFileName().toString()) ? buildName + ".out" : buildName;
+    }
 
-        String fileName = file.getName();
+    private String getFileNameWithoutExtension(Path file) {
+        String fileName = file.getFileName().toString();
         int dotIndex = fileName.lastIndexOf('.');
 
         /* @HINT: `dotIndex > 0` ensures hidden files like ".gitignore" aren't wiped out */

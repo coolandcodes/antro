@@ -1,0 +1,9 @@
+# mode: dev
+# expect: a `defer` block cannot use the global `MAX`
+require: "sys.module/io";
+require: "sys.module/str";
+require: "errors.module";
+def: MAX 1;
+begin: (void) void
+  defer { call: print(MAX); };
+end;

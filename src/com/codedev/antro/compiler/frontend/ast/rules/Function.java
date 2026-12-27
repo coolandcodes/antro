@@ -3,8 +3,6 @@ package com.codedev.antro.compiler.frontend.ast.rules;
 import java.util.List;
 
 import com.codedev.antro.compiler.frontend.lexer.Token;
-
-import com.codedev.antro.compiler.frontend.ast.vocabulary.Expr;
 import com.codedev.antro.compiler.frontend.ast.vocabulary.Stmt;
 
 /*
@@ -20,57 +18,54 @@ import com.codedev.antro.compiler.frontend.ast.vocabulary.Stmt;
  * the list of parameters and the set of statements that make up
  * the body of the function definition.
  */
-public class Function extends Stmt {
+public final class Function extends Stmt {
     private final Token name;
-    private final List<Token> params;
-    private final Stmt body;
-    public final boolean globalFlag;
-    /** @TODO: private final Token returnSignature; */
+    private final List<Parameter> parameters;
+    private final ReturnSignature returnSignature;
+    private final Block body;
+    private final boolean global;
+    private final boolean effectMarked;
 
-    /**
-     * Constructs a new Function block
-     * 
-     * @param name the name of the function.
-     * @param params the list of function paramenters.
-     * @param body the body of statements within the function definition.
-     * @param globalFlag the boolean flag signaling the lexical scope.
-     * @param returnSignature the return sigature information of the function.
-     */
-    public Function(Token name, 
-                 List<Token> params, 
-                 Stmt body,
-                 boolean globalFlag
-                 /** @TODO: ,Token returnSignature */) {
+    public Function(Token name, List<Parameter> parameters, ReturnSignature returnSignature, Block body, boolean global, boolean effectMarked) {
         this.name = name;
-        this.params = params;
+        this.parameters = List.copyOf(parameters);
+        this.returnSignature = returnSignature;
         this.body = body;
-        this.globalFlag = globalFlag;
-        /** @TODO: this.returnSignature = returnSignature; */
+        this.global = global;
+        this.effectMarked = effectMarked;
     }
 
-    // @HINT: It calls the specific visit method on the visitor intended for Function nodes.
     @Override
     public <R> R accept(Stmt.Visitor<R> visitor) {
         return visitor.visitFunction(this);
     }
 
-    public final Token getName () {
-        return name.clone();
+    @Override
+    public Token getAnchor() {
+        return name;
     }
 
-    public final int getArity () {
-        return params.size();
+    public final Token getName() {
+        return name;
     }
 
-    public final List<Token> getParameters () {
-        return params;
+    public final List<Parameter> getParameters() {
+        return parameters;
     }
 
-    public final Token getReturnType () {
-        // @TODO: returnSignature.clone();
+    public final ReturnSignature getReturnSignature() {
+        return returnSignature;
     }
 
-    public final Stmt getBody () {
+    public final Block getBody() {
         return body;
+    }
+
+    public final boolean isGlobal() {
+        return global;
+    }
+
+    public final boolean isEffectMarked() {
+        return effectMarked;
     }
 }

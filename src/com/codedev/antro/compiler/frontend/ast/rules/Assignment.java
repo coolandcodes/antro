@@ -11,54 +11,38 @@ import com.codedev.antro.compiler.frontend.ast.vocabulary.Expr;
  */
 
 /**
- * Represents an assignment expression (e.g., x = 5).
- * It stores the name of the variable being assigned to and the
- * expression that produces the value to be stored.
+ * Represents an assignment expression (e.g., x = 5, x:y += 2).
  */
-public class Assignment extends Expr {
-    private final Expr target;
-    private final Expr value;
+public final class Assignment extends Expr {
+    private final Expr left;
+    private final Token operator;
+    private final Expr right;
 
-    /**
-     * Constructs a new Assignment expression.
-     * 
-     * @param target  The variable on the left-hand side.
-     * @param operator The assignment operator token
-     * @param value The expression on the right-hand side of the equals sign.
-     */
-    public Assignment(Expr target, Token operator, Expr value) {
-        this.target = target;
+    public Assignment(Expr left, Token operator, Expr right) {
+        this.left = left;
         this.operator = operator;
-        this.value = value;
+        this.right = right;
     }
 
-    /**
-     * Implements the Visitor pattern hook.
-     * Dispatches the call to the visitor's specific visitAssignment method.
-     */
     @Override
     public <R> R accept(Expr.Visitor<R> visitor) {
         return visitor.visitAssignment(this);
     }
 
-    /**
-     * Returns the operator token of assignment.
-     */
-    public final Token getOperator() {
-        return operator.clone();
+    @Override
+    public Token getAnchor() {
+        return operator;
     }
 
-    /**
-     * Returns the name token of the variable being assigned.
-     */
     public final Expr getLeft() {
-        return target.clone();
+        return left;
     }
 
-    /**
-     * Returns the expression representing the value to be assigned.
-     */
+    public final Token getOperator() {
+        return operator;
+    }
+
     public final Expr getRight() {
-        return value.clone();
+        return right;
     }
 }

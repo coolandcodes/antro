@@ -1,0 +1,8 @@
+# mode: dev
+# expect: Unterminated comment found at EOF
+require: "sys.module/io";
+require: "sys.module/str";
+require: "errors.module";
+begin: (void) void
+  /* never closed
+end;

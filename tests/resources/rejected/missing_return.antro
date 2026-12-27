@@ -1,0 +1,9 @@
+# mode: dev
+# expect: `f` can end without returning a value of type `.int`
+require: "sys.module/io";
+require: "sys.module/str";
+require: "errors.module";
+def: f(x .int) .int { if (x > 0) { retn 1; } };
+begin: (void) void
+
+end;

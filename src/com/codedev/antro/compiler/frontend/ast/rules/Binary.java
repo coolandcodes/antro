@@ -11,42 +11,38 @@ import com.codedev.antro.compiler.frontend.ast.vocabulary.Expr;
  */
 
 /**
- * A concrete implementation of a Binary expression (e.g., 1 + 2).
- * This class extends the Expr abstract class and implements the Visitor hook.
+ * Represents an operation on two operands (e.g., `a + b`, `x == null`).
  */
-public class Binary extends Expr {
+public final class Binary extends Expr {
     private final Expr left;
     private final Token operator;
     private final Expr right;
 
-    /**
-     * Constructs a new Binary expression
-     * 
-     * @param left
-     * @param operator
-     * @param right
-     */
     public Binary(Expr left, Token operator, Expr right) {
         this.left = left;
         this.operator = operator;
         this.right = right;
     }
 
-    // @HINT: It calls the specific visit method on the visitor intended for Binary nodes.
     @Override
     public <R> R accept(Expr.Visitor<R> visitor) {
         return visitor.visitBinary(this);
     }
 
+    @Override
+    public Token getAnchor() {
+        return operator;
+    }
+
     public final Expr getLeft() {
-        return left.clone();
+        return left;
     }
 
     public final Token getOperator() {
-        return operator.clone();
+        return operator;
     }
 
     public final Expr getRight() {
-        return right.clone();
+        return right;
     }
 }

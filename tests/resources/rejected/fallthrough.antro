@@ -1,0 +1,8 @@
+# mode: dev
+# expect: Expected `break` after [`case` body]
+require: "sys.module/io";
+require: "sys.module/str";
+require: "errors.module";
+begin: (void) void
+  switch (1) { case 1: call: print("x"); case 2: break; }
+end;

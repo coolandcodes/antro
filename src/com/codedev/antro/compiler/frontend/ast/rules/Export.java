@@ -1,7 +1,6 @@
 package com.codedev.antro.compiler.frontend.ast.rules;
 
 import java.util.List;
-import java.util.Collections;
 
 import com.codedev.antro.compiler.frontend.lexer.Token;
 import com.codedev.antro.compiler.frontend.ast.vocabulary.Stmt;
@@ -14,18 +13,15 @@ import com.codedev.antro.compiler.frontend.ast.vocabulary.Stmt;
  */
 
 /**
- * A conrete implementation for the `export *, *, *;` statement.
+ * Represents `export { .Type, name, * };`.
  */
-public class Export extends Stmt {
-    private List<Token> members = Collections.emptyList();
+public final class Export extends Stmt {
+    private final Token token;
+    private final List<Token> items;
 
-    /**
-     * Constructs a new Export statement
-     * 
-     * @param _members the list of exported definitions.
-     */
-    public Export(List<Token> _members) {
-        this.members = _members;
+    public Export(Token token, List<Token> items) {
+        this.token = token;
+        this.items = List.copyOf(items);
     }
 
     @Override
@@ -33,7 +29,16 @@ public class Export extends Stmt {
         return visitor.visitExport(this);
     }
 
-    public final List<Token> getMembers() {
-        return members;
+    @Override
+    public Token getAnchor() {
+        return token;
+    }
+
+    public final Token getToken() {
+        return token;
+    }
+
+    public final List<Token> getItems() {
+        return items;
     }
 }

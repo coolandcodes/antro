@@ -1,0 +1,9 @@
+# mode: dev
+# expect: the value of this `match` is `.int`, but this value is `.str`
+require: "sys.module/io";
+require: "sys.module/str";
+require: "errors.module";
+begin: (void) void
+  var n = 1;
+  var t = match (n .int) { 1 => 1, _ => "x" };
+end;

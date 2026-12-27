@@ -11,23 +11,23 @@ import com.codedev.antro.compiler.frontend.ast.vocabulary.Stmt;
  */
 
 /**
- * 
+ * Represents `package: "name";`.
  */
-public class Module extends Stmt {
+public final class Module extends Stmt {
     private final Token path;
 
-    /**
-     * Constructs a new Module statement
-     * 
-     * @param _path the path to the module
-     */
-    public Module (Token _path) {
-        this.path = _path;
+    public Module(Token path) {
+        this.path = path;
     }
 
     @Override
     public <R> R accept(Stmt.Visitor<R> visitor) {
         return visitor.visitModule(this);
+    }
+
+    @Override
+    public Token getAnchor() {
+        return path;
     }
 
     public final Token getPath() {

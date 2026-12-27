@@ -1,0 +1,8 @@
+# mode: dev
+# expect: `defer` cannot be used inside a loop
+require: "sys.module/io";
+require: "sys.module/str";
+require: "errors.module";
+begin: (void) void
+  for (i in 0..2) { defer { call: print("x"); }; }
+end;

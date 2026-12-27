@@ -1,5 +1,6 @@
 package com.codedev.antro.compiler.frontend.ast.rules;
 
+import com.codedev.antro.compiler.frontend.lexer.Token;
 import com.codedev.antro.compiler.frontend.ast.vocabulary.Stmt;
 
 /*
@@ -10,20 +11,15 @@ import com.codedev.antro.compiler.frontend.ast.vocabulary.Stmt;
  */
 
 /**
- * Represents the `defer` block for both post-condition 
- * invariant assertion and a basic block of statement to
- * exxecute when leaving a function scope.
+ * Represents a `defer` block, which runs when the function exits.
  */
-public class Defer extends Stmt {
-    private final Stmt exprns;
+public final class Defer extends Stmt {
+    private final Token token;
+    private final Block body;
 
-    /**
-     * Constructs a new Defer block
-     * 
-     * @param _exprns the statements for the `defer` block
-     */
-    public Defer (Stmt _exprns) {
-        this.exprs = _exprns;
+    public Defer(Token token, Block body) {
+        this.token = token;
+        this.body = body;
     }
 
     @Override
@@ -31,15 +27,16 @@ public class Defer extends Stmt {
         return visitor.visitDefer(this);
     }
 
-    public final Stmt getAttachedStatement () {
-        return exprns;
+    @Override
+    public Token getAnchor() {
+        return token;
     }
 
-    public final boolean hasExpressionSet () {
-        return exprns instanceof ExpressionSet;
+    public final Token getToken() {
+        return token;
     }
 
-    public final boolean hasInvariantBlock () {
-        return exprns instanceof Invariants;
+    public final Block getBody() {
+        return body;
     }
 }

@@ -10,28 +10,24 @@ import com.codedev.antro.compiler.frontend.typing.TypePiece;
  */
 
 /**
- * Common symbol abstraction for variables, functions, classes and structs.
+ * Common symbol abstraction for variables, functions, structs and enums.
  */
 public abstract class Symbol {
 
     public enum Kind {
         VARIABLE,
-        PARAMETER,
         FUNCTION,
-        CLASS,
         STRUCT,
-        FIELD
+        ENUM,
+        /** A declaration that has already been reported as a problem. */
+        INVALID
     }
 
     protected final String name;
     protected final Kind kind;
-    protected final TypePiece type;
+    protected TypePiece type;
 
-    protected Symbol(
-        String name,
-        Kind kind,
-        TypePiece type
-    ) {
+    protected Symbol(String name, Kind kind, TypePiece type) {
         this.name = name;
         this.kind = kind;
         this.type = type;

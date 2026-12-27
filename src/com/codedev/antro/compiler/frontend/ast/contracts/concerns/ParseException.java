@@ -1,4 +1,4 @@
-package com.codedev.antro.compiler.frontend.contracts.concerns;
+package com.codedev.antro.compiler.frontend.ast.contracts.concerns;
 
 /* @INFO: Deliberately avoiding the use of `java.text.ParseException` */
 
@@ -8,6 +8,8 @@ package com.codedev.antro.compiler.frontend.contracts.concerns;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+
+import com.codedev.antro.compiler.frontend.lexer.Token;
 
 /*
  * Antro Compiler Project
@@ -25,11 +27,28 @@ public class ParseException extends RuntimeException {
     // @INFO: Initialized as an empty list to avoid `NullPointerException`s
     private List<Exception> exceptions = Collections.emptyList();
 
+    private Token token = null;
+
     /**
      * Constructs a ParseException with only a descriptive message.
      */
     public ParseException(String message) {
         super(message);
+    }
+
+    /**
+     * Constructs a ParseException for the token that broke a grammar rule.
+     */
+    public ParseException(String message, Token token) {
+        super(message);
+        this.token = token;
+    }
+
+    /**
+     * Returns the token at which parsing failed. Can be null.
+     */
+    public final Token getToken() {
+        return token;
     }
 
     /**
@@ -40,9 +59,9 @@ public class ParseException extends RuntimeException {
     public void setExceptions(List<Exception> exceptions) {
         if (exceptions != null) {
             // @HINT: Defensive copy and make immutable to protect integrity
-            exceptions = Collections.unmodifiableList(new ArrayList<>(exceptions));
+            this.exceptions = Collections.unmodifiableList(new ArrayList<>(exceptions));
         } else {
-            exceptions = Collections.emptyList();
+            this.exceptions = Collections.emptyList();
         }
     }
 

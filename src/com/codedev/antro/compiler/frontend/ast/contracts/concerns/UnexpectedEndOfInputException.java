@@ -1,4 +1,6 @@
-package com.codedev.antro.compiler.frontend.contracts.concerns;
+package com.codedev.antro.compiler.frontend.ast.contracts.concerns;
+
+import com.codedev.antro.compiler.frontend.lexer.Token;
 
 /* @INFO: `RuntimeException` inheriting from `Exception` was a weird mistake! */
 /* @INFO: Also, both `RuntimeException` and `Exception` should have been abstract! */
@@ -11,13 +13,13 @@ package com.codedev.antro.compiler.frontend.contracts.concerns;
  */
 
 /**
- * Custom unchecked exception to carry a checked exception exposed by the parser
- * in the specific case where more tokens are expected yet the `EOF` token type is
+ * Custom unchecked exception thrown by the parser in the specific case where more tokens are expected yet the `EOF` token type is
  * encountered unexpectedly.
  */
-public class UnexpectedEndOfInputException extends RuntimeException {
-    public UnexpectedEndOfInputException(String message, Throwable cause) {
-        super(message);
-        this.initCause(cause); 
+public class UnexpectedEndOfInputException extends ParseException {
+    private static final long serialVersionUID = 1L;
+
+    public UnexpectedEndOfInputException(String message, Token token) {
+        super(message, token);
     }
 }

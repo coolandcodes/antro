@@ -1,12 +1,12 @@
-module: "advanced_program";
+package: "advanced_program";
 
-require: "time.module";
+require: "sys.module/io";
 #require: "regex.module";
 
 def: MAX 500;
 
 
-def: convertToFactor (.bool c, .int d) .int {
+def: convertToFactor (c .bool, d .int) .int {
     var gb .int = 23, kl .int = 0;
 
     for(var i = 0; i < gb; i = i + 1){
@@ -18,9 +18,9 @@ def: convertToFactor (.bool c, .int d) .int {
     retn kl;
 };
 
-def: factorUpBy2 (.int x) .int {
+def: factorUpBy2 (x .int) .int {
           
-    var y, boolean g = true;
+    var y, g = true;
           
     if(x > 0){
         y = (x / 2) * 4;
@@ -33,7 +33,7 @@ def: factorUpBy2 (.int x) .int {
     retn y;
 };
 
-def: getStringAtIndex (.int num) .str {
+def: getStringAtIndex (num .int) .str {
 
    var array = @{"zero", "one", "two", "three"};
    var str = "";
@@ -47,5 +47,10 @@ def: getStringAtIndex (.int num) .str {
    
    retn str;
 };
+
+begin: (void)
+   call: print(call: factorUpBy2(MAX));
+   call: print(call: getStringAtIndex(2));
+end;
 
 export { factorUpBy2, getStringAtIndex };

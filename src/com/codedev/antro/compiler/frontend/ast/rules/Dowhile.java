@@ -1,5 +1,6 @@
 package com.codedev.antro.compiler.frontend.ast.rules;
 
+import com.codedev.antro.compiler.frontend.lexer.Token;
 import com.codedev.antro.compiler.frontend.ast.vocabulary.Expr;
 import com.codedev.antro.compiler.frontend.ast.vocabulary.Stmt;
 
@@ -11,21 +12,17 @@ import com.codedev.antro.compiler.frontend.ast.vocabulary.Stmt;
  */
 
 /**
- * Represents a `do { * } while(*)` loop.
+ * Represents a `do ... while` loop.
  */
-public class Dowhile extends Stmt {
-    private final Expr cond;
-    private final Stmt body;
+public final class DoWhile extends Stmt {
+    private final Token token;
+    private final Block body;
+    private final Expr condition;
 
-    /**
-     * Constructs a new DoWhile block
-     * 
-     * @param body the body of statements in the `do` block.
-     * @param condition the conddition of the `while` portion.
-     */
-    public Dowhile(Stmt body, Expr condition) {
-        this.cond = condition;
+    public DoWhile(Token token, Block body, Expr condition) {
+        this.token = token;
         this.body = body;
+        this.condition = condition;
     }
 
     @Override
@@ -33,11 +30,20 @@ public class Dowhile extends Stmt {
         return visitor.visitDoWhile(this);
     }
 
-    public final Expr getCondition() {
-        return cond.clone();
+    @Override
+    public Token getAnchor() {
+        return token;
     }
 
-    public final Stmt getBody() {
+    public final Token getToken() {
+        return token;
+    }
+
+    public final Block getBody() {
         return body;
+    }
+
+    public final Expr getCondition() {
+        return condition;
     }
 }

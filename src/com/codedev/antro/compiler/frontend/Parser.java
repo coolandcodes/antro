@@ -1,20 +1,26 @@
 package com.codedev.antro.compiler.frontend;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.List;
+import java.util.function.Supplier;
 
-import com.codedev.antro.complier.frontend.ast.ExpressionSubTreePrinter;
+import com.codedev.antro.compiler.frontend.ast.ExpressionSubTreePrinter;
 import com.codedev.antro.compiler.frontend.ast.vocabulary.Expr;
 import com.codedev.antro.compiler.frontend.ast.vocabulary.Stmt;
 import com.codedev.antro.compiler.frontend.ast.rules.*;
+import com.codedev.antro.compiler.frontend.ast.rules.Module;
+import com.codedev.antro.compiler.frontend.ast.support.ParseTree;
 
 import com.codedev.antro.compiler.frontend.lexer.LexemeQueue;
+import com.codedev.antro.compiler.frontend.lexer.Token;
+import com.codedev.antro.compiler.frontend.lexer.TokenType;
 import static com.codedev.antro.compiler.frontend.lexer.TokenType.*;
 
-import com.codedev.antro.compiler.frontend.contracts.concerns.ParseException;
-import com.codedev.antro.compiler.frontend.contracts.concerns.UnexpectedEndOfInputException;
-
-import com.codedev.antro.compiler.frontend.helpers.NoticeConsoleLogger;
+import com.codedev.antro.compiler.frontend.ast.contracts.concerns.LexisException;
+import com.codedev.antro.compiler.frontend.ast.contracts.concerns.ParseException;
+import com.codedev.antro.compiler.frontend.ast.contracts.concerns.UnexpectedEndOfInputException;
 
 /*
  * Antro Compiler Project
@@ -24,1013 +30,65 @@ import com.codedev.antro.compiler.frontend.helpers.NoticeConsoleLogger;
  */
 
 /**
- * The core logic to turn a stream of tokens into an abstract syntax tree
+ * The core logic to turn a stream of tokens into an abstract syntax tree.
+ *
+ * @INFO: This is a predictive recursive descent parser. It has one method per 
+ * production in PARSER_ALGOS_AND_GRAMMAR.md, looks at most two tokens ahead to 
+ * choose between alternatives, and backtracks (see `attempt`) where two tokens 
+ * are not enough.
  */
 public class Parser {
+
+    private static final TokenType[] ASSIGNMENT_OPERATORS = {
+        ASSIGN, PLUS_ASSIGN, MINUS_ASSIGN, STAR_ASSIGN, SLASH_ASSIGN, MOD_ASSIGN
+    };
+
+    private static final TokenType[] TYPE_NAMES = {
+        TYPE_INT, TYPE_FLT, TYPE_STR, TYPE_ARR, TYPE_BOOL, TYPE_NIL, TYPE_BYTE, TYPE_CHAR,
+        TYPE_DBL, TYPE_CUSTOM, TYPE_ANY, TYPE_ANYPOINTER, TYPE_ANYNUMBER, TYPE_ANYSTRUCT,
+        TYPE_UINT, TYPE_ANYARRAY, TYPE_LONG, TYPE_ULONG, TYPE_ERR, TYPE_FILE
+    };
+
+    /* @HINT: Past this depth a source file is more likely to be hostile than useful */
+    private static final int MAX_NESTING = 200;
+
+    private final LexemeQueue tokenQueue;
+
+    // @INFO: Every syntax error found so far; reported together at the end
+    private final List<Exception> _exceptions = new ArrayList<>();
+
+    // @INFO: Tokens consumed since the oldest active `attempt`, so they can be pushed back
+    private final Deque<Token> consumedTokens = new ArrayDeque<>();
+    private int activeAttempts = 0;
+
+    private Token previousToken = null;
+    private int nesting = 0;
+
+    // @INFO: Whether `a:b` may be read as a field access right now
+    private boolean fieldAccessAllowed = true;
+
+    private ReturnOwner returnOwner = ReturnOwner.FUNCTION;
+    private boolean insideDefer = false;
+    private boolean insideInit = false;
 
     public Parser(LexemeQueue tokenQueue) {
         this.tokenQueue = tokenQueue;
     }
 
     /* =========================
-        COMPOUND EXPRESSIONS
-        ======================== */
-    private Call parseCallExpression() throws Exception {
-        setExpectationForTokenType(COLON, "Expected ':' after `call`");
-        advance(); // @HINT: consume the `COLON` token and discard it
-        setExpectationForTokenType(IDENTIFIER, "Expected [function name]");
-        Token functionNameToken = advance(); // @HINT: consume the `IDENTIFIER token and keep it
-
-        if (functionNameToken == null) {
-            error(
-                new Token(EOF, '\0', tokenQueue.getLastSeenLineNumber() + 1, 1),
-                "unrecoverable parser state encountered",
-                new NullPointerException("Expected <function name> token where 'nullish' value is found")
-            );
-        }
-
-        setExpectationForTokenType(LPAREN, "Expected '(' after [function name]");
-        advance(); // @HINT: consume the `LPAREN` token and discard it
-
-        List<Expr> args = new ArrayList<>();
-
-        if (!matchAny(RPAREN)) {
-            do {
-                if (args.size() > 0) {
-                    advance(); // @HINT: consume the `COMMA` token and discard it
-                }
-
-                args.add(parseExpression(false));
-            } while (matchAny(COMMA));
-        }
-
-        setExpectationForTokenType(RPAREN, "Expected ')' after last [function argument]");
-        Token paren = advance(); // @HINT: consume the `RPAREN` token and keep it (for error handling purposes)
-
-        return new Call(name, null, paren, args);
-    }
-
-    private Expr parseTrialSubExpression(Call prefix, Expr call) throws Exception {
-
-        List<Trial.Chain> chains = new ArrayList<>();
-
-        boolean foundEjectOn_Keyword = false;
-        boolean foundUse_Keyword = false;
-
-        /* 
-            @FIXME:
-        
-            Right now there's a bug here that allows continous chaining 
-            of `-> eject_on error -> use { ... } -> eject_on -> use { ... }`
-            and so on and so forth.
-
-            Take care to investigate and provision the right set of invariants
-        */
-        while (matchAny(ARROW)) {
-            advance(); // @HINT: consume the `ARROW` token and discard it
-
-            if (!foundUse_Keyword && (!foundEjectOn_Keyword && matchAny(EJECT_ON))) {
-                Token type = advance(); // @HINT: consume the `EJECT_ON` token and keep it
-
-                Expr value = null;
-
-                if (matchAny(IDENTIFIER)) {
-                    value = new Variable(advance(), "const"); // @HINT: consume the `IDENTIFIER` token and keep it
-                }
-                
-                if (value == null) {
-                    if (!check(ARROW)) {
-                        /* @FIXME: I'm lost here... 😅🤣  I will check this out later */
-                    }
-
-                    setExpectationForLookAhead("Expected [error-identifier] after `eject_on`");
-                }
-
-                foundEjectOn_Keyword = true;
-                chains.add(new Trial.Chain(type, value));
-                continue;
-            }
-
-            if (foundEjectOn_Keyword && (!foundUse_Keyword && matchAny(USE))) {
-                Token type = advance(); // @HINT: consume the `USE` token and keep it
-                Stmt block = parseBlock('`use`');
-
-                foundUse_Keyword = true;
-                chains.add(new Trial.Chain(type, block));
-                continue;
-            }
-
-            break;
-        }
-
-        // @HINT: Check probable error states:
-
-        // @INFO:
-        // e.g. a eject_on expression followed by an arrow and then another eject_on
-        if (foundEjectOn_Keyword && !foundUse_Keyword && matchAny(EJECT_ON)) {
-            setExpectationForLookAhead("Expected 'use' after `->`");
-        }
-
-        return new Trial(prefix, call, chains);
-    }
-
-    /* =========================
-        STATEMENTS
+       PROGRAM
        ========================= */
-    
-    private Stmt parseStatement() throws Exception {
-        if (matchAny(IF)) {
-            advance(); // @HINT: consume the `IF` token and discard it
-            return parseIf();
-        }
 
-        if (matchAny(WHILE)) {
-            advance(); // @HINT: consume the `WHILE` token and discard it
-            return parseWhile();
-        }
-
-        if (matchAny(DO)) {
-            advance(); // @HINT: consume the `DO` token and discard it
-            return parseDoWhile();
-        }
-
-        if (matchAny(FOR)) {
-            advance(); // @HINT: consume the `FOR` token and discard it
-            return parseFor();
-        }
-
-        if (matchAny(SWITCH)) {
-            advance(); // @HINT: consume the `SWITCH` token and discard it
-            return parseSwitch();
-        }
-
-        if (matchAny(DEF)) {
-            advance(); // @HINT: consume the `DEF` token and discard it
-
-            setExpectationForTokenType(COLON, "Expected ':' after `def`");
-            advance(); // @HINT: consume the `COLON` token and discard it
-
-            setExpectationForTokenType(IDENTIFIER, "Expected [function name] after ':'");
-            Token identifier = advance(); // @HINT: consume the `IDENTIFIER` token
-            
-            if (identifier == null) {
-                error(
-                    new Token(EOF, '\0', tokenQueue.getLastSeenLineNumber() + 1, 1),
-                    "unrecoverable parser state encountered",
-                    new NullPointerException(
-                        "Expected <function-name> token where 'nullish' value is found"
-                    )
-                );
-            }
-
-            return parseFunction(false, identifier);
-        }
-
-        if (matchAny(VAR)) {
-            advance(); // @HINT: consume the `VAR` token and discard it
-
-            Token nextToken = advance(); // @HINT: consume the `IDENTIFIER` token and keep it
-            
-            if (nextToken == null) {
-                error(
-                    new Token(EOF, '\0', tokenQueue.getLastSeenLineNumber() + 1, 1),
-                    "unrecoverable parser state encountered",
-                    new NullPointerException(
-                        "Expected <identifier> token where 'nullish' value is found"
-                    )
-                );
-            }
-        
-
-            if (check(ASSIGN)) {
-                backtrackOnToken(nextToken); // @INFO: after token is pushed back here
-                return parseVarDeclaration(); // @INFO: it subsequently gets consumed here 👈🏼
-            }
-            
-            if (nextToken.getType() != IDENTIFIER) {
-                if (nextToken.getType() == ASSIGN) {
-                    error(
-                        nextToken,
-                        "Expected [variable name] after `var` where '"+nextToken.getImage()+"' is found"
-                    );
-                } else {
-                    error(
-                        nextToken,
-                        "Expected [function name] after `var` where '"+nextToken.getImage()+"' is found"
-                    );
-                }
-            }
-
-            return parseFunction(false, nextToken);
-        }
-
-        ExpressionSet set;
-        List<Expr> expressions = new ArrayList<>();
-
-        while (true) {
-            Expr expr = parseExpression(false);
-            expressions.add(expr);
-            
-            if (matchAny(COMMA)) {
-                advance(); // @HINT: consume the `COMMA` token and discard it
-                continue;
-            }
-
-            if (matchAny(SEMICOLON)) {
-                advance(); // @HINT: consume the `SEMICOLON` token and discard it
-            }
-
-            break;
-        }
-
-        set = new ExpressionSet(expressions);
-        return set;
+    public ParseTree parse() throws ParseException {
+        return new ParseTree(parseProgram());
     }
 
-    private Stmt parseStatementWithSync() {
-
-        try {
-            return parseStatement();
-
-        } catch (Exception error) {
-
-            /* @TODO: Use `_exceptions` field member o this `Parser` class to collect `error` */
-
-            synchronizeStatement();
-
-            return null; /* @SMELL:  */
-        }
-    }
-
-    private Stmt parseExport() throws Exception {
-
-        setExpectationForTokenType(COLON, "Expected ':' after `export`");
-        advance(); // @HINT: consume the `COLON` token and discard it
-
-        List<Token> _exports = new ArrayList<>();
-
-        if (matchAny(STAR)) {
-            _exports.add(
-                advance() // @HINT: consume the `STAR` token and keep it
-            );
-        } else {
-            do {
-                if (_exports.size() > 0) {
-                    advance(); // @HINT: consume the `COMMA` token and discard it
-                }
-
-                String errorSuffix = _exports.size() > 0 ? "','" : "`export`";
-                setExpectationForTokenType(IDENTIFIER, "Expected <identifier> after " + errorSuffix);
-
-                _exports.add(
-                    advance() // @HINT: consume the `IDENTIFIER` token and keep it
-                );
-            } while (matchAny(COMMA));
-        }
-
-    
-        setExpectationForTokenType(SEMICOLON, "Expected ';' after [export identifier list]");
-        advance(); // @HINT: consume the `SEMICOLON` token and discard it
-        
-        return new Export(_exports);
-    }
-
-    private Stmt parseInvariants() throws Exception {
-        setExpectationForTokenType(LBRACE, "Expected '{' after `invariants`");
-        advance(); // @HINT: consume the `LBRACE` token an discard it
-
-        List<Expr> expressions = new ArrayList<>();
-
-        while (!check(RBRACE) && !tokenQueue.isAtEnd()) {
-            expressions.add(parseExpression(false));
-
-            if (matchAny(SEMICOLON)) {
-                advance(); // @HINT: consume the `SEMICOLON` token and discard it
-            }
-        }
-
-        setExpectationForTokenType(RBRACE, "Expected '}'");
-        advance(); // @HINT: consume the `RBRACE` token and discard it
-
-        return new Invariants(expressions);
-    }
-
-    private Stmt parseDefer() throws Exception {
-
-        if (matchAny(ARROW)) {
-            advance(); // @HINT: consume the `ARROW` token and discard it
-
-            if (matchAny(INVARIANTS)) {
-                advance(); // @HINT: consume the `INVARIANTS` token and discard it
-
-                return new Defer(parseInvariants());
-            } else {
-                setExpectationForLookAhead(INVARIANTS, "Expected `invariants` after '->'");
-            }
-        }
-
-        ExpressionSet set;
-        List<Expr> expressions = new ArrayList<>();
-
-        while (true) {
-            Expr expr = parseExpression(false);
-            expressions.add(expr);
-            
-            if (matchAny(COMMA)) {
-                advance(); // @HINT: consume the `COMMA` token and discard it
-                continue;
-            }
-
-            if (matchAny(SEMICOLON)) {
-                advance(); // @HINT: consume the `SEMICOLON` token and discard it
-            }
-
-            break;
-        }
-
-        set = new ExpressionSet(expressions);
-
-        return new Defer(set);
-    }
-
-    private Stmt parseReturn() throws Exception {
-        Expr value = null;
-
-        if (!matchAny(SEMICOLON)) {
-            value = parseExpression(false);
-        } else {
-            advance(); // @HINT: consume the `SEMICOLON` token and discard it
-        }
-
-        return new Return(value);
-    }
-
-    private Stmt parsePanic () throws Exception {
-        setExpectationForTokenType(IDENTIFIER, "Expected <identifier> after `panic_on`");
-        Token errorVariable = advance(); // @HINT: cosume the `IDENTIFIER` token and keep it
-
-        return new PanicOn(errorVariable);
-    }
-
-    private Stmt parseContinue(boolean checkForLabel) {
-        Token label = null;
-
-        if (checkForLabel) {
-            if (matchAny(IDENTIFIER)) {
-                label = advance(); // @HINT: consume the `IDENTIFIER` token
-            }
-        }
-
-        if (matchAny(SEMICOLON)) {
-            advance(); // @HINT: consume the `SEMICOLON` token and discard it
-        }
-
-        return new Continue(label);
-    }
-
-    private Stmt parseBreak(boolean checkForLabel) {
-        Token label = null;
-
-        if (checkForLabel) {
-            if (matchAny(IDENTIFIER)) {
-                label = advance(); // @HINT: consume the `IDENTIFIER` token
-            }
-        }
-
-        if (matchAny(SEMICOLON)) {
-            advance(); // @HINT: consume the `SEMICOLON` token and discard it
-        }
-
-        return new Break(label);
-    }
-
-    private Stmt parseRequire() {
-        
-        setExpectationForTokenType(COLON, "Expected ':' after `require`");
-        advance(); // @HINT: consume the `COLON` token and discard it
-
-        Token namespaceToken = null;
-        Token modulePath = null;
-
-        setExpectationForTokenType(STRING, "Expected string representing module path");
-        modulePath = advance(); // @HINT: consume the `STRING` token and keep it
-
-        setExpectationForTokenType(SEMICOLON, "Expected ';'");
-        advance(); // @HINT: consume the `SEMICOLON` token and discard it
-
-        if (matchAny(ALIASER)) {
-            advance(); // @HINT: consume the `ALIASER` token and discard it
-
-            setExpectationForTokenType(IDENTIFIER, "Expected <identifier> after `as`");
-            namespaceToken = advance(); // @HINT: consume the `IDENTIFIER` token and keep it
-
-            setExpectationForTokenType(SEMICOLON, "Expected ';' after [alias export identifier]");
-            advance(); // @HINT: consume the `SEMICOLON` token and discard it
-        } else {
-            setExpectationForTokenType(SEMICOLON, "Expected ';' after [export identifier list]");
-            advance(); // @HINT: consume the `SEMICOLON` token and discard it
-        }
-
-        return new Require(modulePath, namespaceToken);
-    }
-
-    private Stmt parseModule() {
-
-        setExpectationForTokenType(COLON, "Expected ':'");
-        advance(); // @HINT: consume the `COLON` token and discard it
-
-        setExpectationForTokenType(STRING, "Expected module path");
-        Token path = advance(); // @HINT: consume the `STRING` token and keep it
-
-        setExpectationForTokenType(SEMICOLON, "Expected ';'");
-        advance(); // @HINT: consume the `SEMICOLON` token and discard it
-
-        return new Module(path);
-    }
-
-    private boolean isStatementStart(TokenType type) {
-
-        switch (type) {
-
-            case VAR:
-            case DEF:
-
-            case IF:
-            case ELIF:
-            case ELSE:
-
-            case FOR:
-            case WHILE:
-            case DO:
-            case SWITCH:
-
-            case RETN:
-            case BREAK:
-            case CONTINUE:
-
-            case DEFER:
-
-            case REQUIRE:
-            case MODULE:
-            case EXPORT:
-
-            case BEGIN:
-
-                return true;
-
-            default:
-                return false;
-        }
-    }
-
-    private void synchronizeBlock() {
-
-        while (!tokenQueue.isAtEnd()) {
-
-            TokenType type = peek().getType();
-
-            /*
-            * @HINT:
-            *
-            * The current block ends here.
-            *
-            * Leave '}' for parseBlock().
-            */
-            if (type == RBRACE) {
-                return;
-            }
-
-            /*
-            * @HINT:
-            *
-            * These can indicate that we've crossed a malformed
-            * block boundary.
-            *
-            * Leave them untouched so the appropriate outer parser
-            * can handle them.
-            */
-            if (type == END) {
-                return;
-            }
-
-            /*
-            * @HINT:
-            *
-            * Switch case/default labels can terminate the current
-            * case body.
-            */
-            if (type == CASE ||
-                type == DEFAULT) {
-                return;
-            }
-
-            /*
-            * @HINT:
-            *
-            * EOF is naturally handled by the loop condition.
-            */
-            advance();
-        }
-    }
-
-    private void synchronizeStatement() throws Exception {
-
-        while (!tokenQueue.isAtEnd()) {
-
-            TokenType type = peek().getType();
-
-            /*
-            * @HINT:
-            *
-            * A semicolon marks the end of a statement.
-            *
-            * Consume it because this method is recovering from
-            * an error in the current statement.
-            */
-            if (type == SEMICOLON) {
-                advance();
-                return;
-            }
-
-            /*
-            * @HINT:
-            *
-            * We have reached the end of the enclosing block.
-            *
-            * DO NOT consume '}'.
-            */
-            if (type == RBRACE) {
-                return;
-            }
-
-            /*
-            * @HINT:
-            *
-            * Switch labels are statement/block boundaries.
-            *
-            * DO NOT consume them.
-            */
-            if (type == CASE ||
-                type == DEFAULT) {
-                return;
-            }
-
-            /*
-            * @HINT:
-            *
-            * Main-block termination.
-            */
-            if (type == END) {
-                return;
-            }
-
-            /*
-            * @HINT:
-            *
-            * If this looks like the beginning of another statement,
-            * stop before consuming it.
-            */
-            if (isStatementStart(type)) {
-                return;
-            }
-
-            advance();
-        }
-    }
-
-    private void synchronizeExpression() {
-
-        int parentheses = 0;
-        int brackets = 0;
-        int braces = 0;
-
-        while (!tokenQueue.isAtEnd()) {
-
-            TokenType type = peek().getType();
-
-            switch (type) {
-
-                case LPAREN:
-                    parentheses++;
-                    advance();
-                    continue;
-
-                case RPAREN:
-
-                    if (parentheses > 0) {
-                        parentheses--;
-                        advance();
-                        continue;
-                    }
-
-                    /*
-                    * @HINT:
-                    *
-                    * We reached the ')' belonging to the caller.
-                    */
-                    if (brackets == 0 && braces == 0) {
-                        return;
-                    }
-
-                    break;
-
-
-                case LBRACKET:
-                    brackets++;
-                    advance();
-                    continue;
-
-                case RBRACKET:
-
-                    if (brackets > 0) {
-                        brackets--;
-                        advance();
-                        continue;
-                    }
-
-                    if (parentheses == 0 && braces == 0) {
-                        return;
-                    }
-
-                    break;
-
-
-                case LBRACE:
-                    braces++;
-                    advance();
-                    continue;
-
-                case RBRACE:
-
-                    if (braces > 0) {
-                        braces--;
-                        advance();
-                        continue;
-                    }
-
-                    if (parentheses == 0 && brackets == 0) {
-                        return;
-                    }
-
-                    break;
-
-
-                /*
-                * @HINT:
-                *
-                * Expression terminators.
-                */
-                case COMMA:
-
-                    if (parentheses == 0 &&
-                        brackets == 0 &&
-                        braces == 0) {
-                        return;
-                    }
-
-                    break;
-
-
-                case SEMICOLON:
-
-                    if (parentheses == 0 &&
-                        brackets == 0 &&
-                        braces == 0) {
-                        return;
-                    }
-
-                    break;
-
-
-                /*
-                * @HINT:
-                *
-                * These are boundaries belonging to an outer
-                * grammar production.
-                */
-                case CASE:
-                case DEFAULT:
-                case ELSE:
-                case ELIF:
-                case END:
-
-                    if (parentheses == 0 &&
-                        brackets == 0 &&
-                        braces == 0) {
-                        return;
-                    }
-
-                    break;
-
-                default:
-                    break;
-            }
-
-            /*
-            * @HINT:
-            *
-            * Don't swallow the beginning of another statement when
-            * we're already at the outermost nesting level.
-            */
-            if (parentheses == 0 &&
-                brackets == 0 &&
-                braces == 0 &&
-                isStatementStart(type)) {
-
-                return;
-            }
-
-            /* @HINT: discard token */
-            advance();
-        }
-    }
-
-    private void synchronize() throws Exception {
-
-        Token currentToken = advance();
-    
-        while (!tokenQueue.isAtEnd()) {
-
-            /* @FIXME: Fix #TODO and uncomment later
-
-            if (currentToken == null) {
-                // @TODO: Throw exception here...
-            }
-            */
-    
-            if (currentToken.getType() == SEMICOLON) {
-                return;
-            }
-    
-            switch (peek().getType()) {
-    
-                // @HINT: declarations
-                case DEF:
-                case VAR:
-            
-                // @HINT: control statements
-                case IF:
-                case ELIF:
-                case ELSE:
-                case FOR:
-                case WHILE:
-                case DO:
-                case SWITCH:
-            
-                // @HINT: flow
-                case BREAK:
-                case CONTINUE:
-                case RETN:
-            
-                // @HINT: module
-                case MODULE:
-                case REQUIRE:
-                case EXPORT:
-            
-                // @HINT: main
-                case BEGIN:
-                case END:
-            
-                // @HINT: switch labels
-                case CASE:
-                case DEFAULT:
-            
-                // @HINT: block boundaries
-                case LBRACE:
-                case RBRACE:
-            
-                // @HINT: end-of-file
-                case EOF:
-                    return;
-            }
-    
-            currentToken = advance();
-        }
-    }
-
-    private Block recoverBlock() throws Exception {
-
-        List<Stmt> statements = new ArrayList<>();
-
-        while (!tokenQueue.isAtEnd() && !check(RBRACE)) {
-
-            int startPosition = current;
-
-            try {
-
-                Stmt statement = parseStatement();
-
-                if (statement != null) {
-                    statements.add(statement);
-                }
-
-            } catch (Exception error) {
-
-                /* @TODO: Use `_exceptions` field member o this `Parser` class to collect `error` */
-
-                synchronizeStatement();
-
-            }
-
-            /*
-            * @HINT:
-            *
-            * Progress guarantee:
-            *
-            * A recovery routine must never leave the parser
-            * permanently positioned at the same token.
-            */
-            if (current == startPosition && !tokenQueue.isAtEnd()
-                    && !check(RBRACE)) {
-
-                advance();
-            }
-        }
-
-        /*
-        * @HINT:
-        *
-        * Consume the closing brace if it exists.
-        * Otherwise report an unterminated block.
-        */
-        if (check(RBRACE)) {
-
-            advance();
-
-        } else {
-
-            error(
-                peek(),
-                "Expected '}' before end of source."
-            );
-        }
-
-        return new Block(statements);
-    }
-
-    private Stmt parseBlock(String owner) throws Exception {
-        setExpectationForTokenType(LBRACE, "Expected '{' after "+owner);
-        advance(); // consume the `LBRACE` token and discard it
-
-        List<Stmt> statements = new ArrayList<>();
-
-        while (!matchAny(RBRACE)) {
-            if (matchAny(CONTINUE)) {
-                advance(); // @HINT: consume the `CONTINUE` token and discard it
-                statements.add(parseContinue(true));
-            }
-
-            else if (matchAny(BREAK)) {
-                advance(); // @HINT: consume the `BREAK` token and discard it
-                statements.add(parseBreak(true));
-            }
-
-            else {
-
-                if (owner.equals("`function`")) {
-                    if (matchAny(RETURN)) {
-                        advance(); // @HINT: consume the `RETURN` token and discard it
-
-                        statements.add(parseReturn());
-                    }
-
-                    if (matchAny(PANIC_ON)) {
-                        advance(); // @HINT: consume the `PANIC_ON` token and discard it
-
-                        statements.add(parsePanic());
-                    }
-
-                    if (matchAny(DEFER)) {
-                        advance(); // @HINT: consume the `DEFER` token and discard it
-
-                        statements.add(parseDefer());
-                    }
-                }
-
-                statements.add(parseStatement());
-            }
-        }
-
-        String tag = owner.equals("`function`") ? " declaration body" : " statement body";
-        setExpectationForTokenType(RBRACE, "Expected '}' after ["+owner+tag+"]");
-        advance(); // @HINT: consume the `RBRACE` token and discard it
-
-        return new Block(statements);
-    }
-
-    private Stmt parseBlockWithSync (String owner) throws Exception {
-
-        try {
-            return parseBlock(owner);
-
-        } catch (ParseError error) {
-
-            /* @TODO: Use `_exceptions` field member o this `Parser` class to collect `error` */
-
-            synchronizeBlock();
-
-            return recoverBlock();
-        }
-    }
-
-    private void synchronizeProgram() {
-
-        while (!tokenQueue.isAtEnd()) {
-
-            TokenType type = peek().getType();
-
-            /*
-            * @HINT:
-            *
-            * Top-level synchronization points.
-            *
-            * Leave these tokens untouched so `parseProgram()`
-            * can process them.
-            */
-            switch (type) {
-
-                case MODULE:
-                case REQUIRE:
-                case DEF:
-                case BEGIN:
-                case EXPORT:
-                case EOF:
-                    return;
-
-                default:
-                    break;
-            }
-
-            /*
-            * @HINT:
-            *
-            * A top-level declaration may also be preceded
-            * by a statement terminator.
-            */
-            if (type == TERMINATOR) {
-                advance();
-                continue;
-            }
-
-            /*
-            * @HINT:
-            *
-            * Skip malformed top-level content.
-            */
-            advance();
-        }
-    }
-
-    private MainBlock parseEntryRoot() throws Exception {
-
-        setExpectationForTokenType(COLON, "Expected ':' after `main`");
-        advance(); // @HINT: consume the `COLON` token and discard it
-
-        setExpectationForTokenType(LPAREN, "Expected '(' after `:`");
-        advance(); // @HINT: consume the `LPAREN` token and discard it
-
-        List<Token> params = new ArrayList<>();
-
-        if (matchAny(VOID)) {
-            advance(); // @HINT: consume the `VOID` token and discard it
-        } else {
-
-            do {
-                if (params.size() > 0) {
-                    advance(); // consume the `COMMA` token and discard it
-                }
-
-                String errorSuffix = params.size() > 0 ? "','" : "'('";
-                setExpectationForTokenType(IDENTIFIER, "Expected <parameter> after " + errorSuffix);
-
-                params.add(
-                    advance() // @HINT: consume the `IDENTIFIER` token and keep it
-                );
-            } while (matchAny(COMMA));
-        }
-
-        setExpectationForTokenType(RPAREN, "Expected ')' after [parameter list]");
-        advance(); // @HINT: consume the `RPAREN` token and discard it
-
-        List<Stmt> body = new ArrayList<>();
-
-        while (!check(END) && !tokenQueue.isAtEnd()) {
-            body.add(parseStatement());
-        }
-
-        setExpectationForTokenType(END, "Expected 'end'");
-        advance(); // @HINT: consume the `END` token and discard it
-
-        if (matchAny(SEMICOLON)) {
-            advance(); // @HINT: consume the `SEMICOLON` token and discard it
-        }
-
-        return new MainBlock(params, body);
-    }
-
+    /**
+     * programblock := [ modulestatement ], { reqrstatement }, { topleveldefn },
+     *                 [ mainblock ], { topleveldefn }, [ exportstatement ], EOF ;
+     */
     public Program parseProgram() throws ParseException {
-
-        List<Exception> _exceptions = new ArrayList<>(); /* @TODO: Make this a field member on this `Parser` class */
+        Token start = peek();
 
         List<Require> _requires = new ArrayList<>();
         List<Stmt> _definitions = new ArrayList<>();
@@ -1039,986 +97,1583 @@ public class Parser {
         Export _export = null;
         MainBlock _main = null;
 
-        ParseException parseError = new ParseException("Syntax error encountered");
-
-        boolean found_ModuleLead = false;
-        boolean found_ExportPoint = false;
-        boolean found_EntryPoint = false;
-
-        while (!tokenQueue.isAtEnd()) {
+        while (!isAtEnd()) {
             try {
-                if (found_ModuleLead && matchAny(MODULE)) {
-                    setExpectationForLookAhead(
-                        "Unexpected top-level construct - duplicate occurence found;"
-                    );
-                }
-                
-                if (!found_ModuleLead && matchAny(MODULE)) {
-                    found_ModuleLead = true;
-                    advance(); // @HINT: consume the `MODULE` token and discard it
-        
-                    _module = parseModule();
-                    continue;
-                }
-                
-                if (matchAny(REQUIRE)) {
-                    advance(); // @HINT: consume the `REQUIRE` token and discard it
-                    
-                    requires.add(parseRequire());
-                    continue;
-                }
-            } catch (Exception err) {
-                _exceptions.add(err);
+                Token next = peek();
 
-                // @TODO: Replace `synchronize()` with `synchronizeProgram()` later on
-                synchronize();
-            }
-            break;
-        }
-
-        if (!found_ModuleLead) {
-            _exceptions.add(
-                error(
-                    peek(),
-                    "No `package` statement found"
-                )
-            );
-        }
-
-        while (!tokenQueue.isAtEnd()) {
-
-            try {
-
-                if (found_EntryPoint && matchAny(BEGIN)) {
-                    setExpectationForLookAhead(
-                        "Unexpected top-level construct - duplicate occurence found;"
-                    );
+                if (_export != null) {
+                    error(next, "Expected nothing after the `export` statement");
                 }
 
-                if (!found_EntryPoint && matchAny(BEGIN)) {
-                    found_EntryPoint = true;
-                    advance(); // @HINT: consume the `BEGIN` token and discard it
-        
-                    _main = parseEntryRoot();
-                    
-                    continue;
-                }
-
-                if (matchAny(DEF)) {
-                    advance(); // @HINT: consume the `DEF` token and discard it
-
-                    setExpectationForTokenType(COLON, "Expected ':' after `def`");
-                    advance(); // @HINT: consume the `COLON` token and discard it
-
-                    setExpectationForTokenType(IDENTIFIER, "Expected [function name] after ':'");
-                    Token identifier = advance(); // @HINT: consume the `IDENTIFIER` token
-                    
-                    if (identifier == null) {
-                        error(
-                            new Token(EOF, '\0', tokenQueue.getLastSeenLineNumber() + 1, 1),
-                            "unrecoverable parser state encountered",
-                            new NullPointerException(
-                                "Expected <identifier>/<function-name> token where 'nullish' value is found"
-                            )
-                        );
-                    }
-
-                    if (peek().getType() == LBRACE) {
-                        _definitions.add(parseFunction(true, identifier));
-                    } else {
-                        ExpressionSet set;
-                        List<Expr> expressions = new ArrayList<>();
-                
-                        Expr expr = parsePrimary();
-                        expressions.add(expr);
-            
-                        if (matchAny(SEMICOLON)) {
-                            advance(); // @HINT: consume the `SEMICOLON` token and discard it
+                switch (next.getType()) {
+                    case MODULE -> {
+                        if (_module != null) {
+                            error(next, "Unexpected top-level construct - duplicate `package` statement");
                         }
-
-                        set = new ExpressionSet(expressions);
-                        _definitions.add(set);
+                        if (!_requires.isEmpty() || !_definitions.isEmpty() || _main != null) {
+                            error(next, "Expected `package` to be the first statement");
+                        }
+                        _module = parseModule();
                     }
-
-                    continue;
+                    case REQUIRE -> {
+                        if (!_definitions.isEmpty() || _main != null) {
+                            error(next, "Expected `require` statements to come before every definition");
+                        }
+                        _requires.add(parseRequire());
+                    }
+                    case BEGIN -> {
+                        if (_main != null) {
+                            error(next, "Unexpected top-level construct - duplicate `begin` block");
+                        }
+                        _main = parseEntryRoot();
+                    }
+                    case EXPORT -> _export = parseExport();
+                    default -> _definitions.add(parseTopLevelDefinition());
                 }
-            } catch (Exception e) {
-                _exceptions.add(e);
-
-                // @TODO: Replace `synchronize()` with `synchronizeProgram()` later on
-                synchronize();
+            } catch (ParseException err) {
+                _exceptions.add(err);
+                nesting = 0;
+                synchronizeProgram();
             }
-            break;
         }
 
-        
-        // if (!found_EntryPoint) {
-        //     // @NOTE: Need more thought around this since every (.antro) source file doesn't require an entry point
-        //     // @INFO: The code generator itself is required to check for the existence of at least one entry point
-        //     _exceptions.add(
-        //         error(
-        //             peek(),
-        //             "No `begin` block found"
-        //         )
-        //     );
-        // }
-
-        while (!tokenQueue.isAtEnd()) {
-            try  {
-                if (!matchAny(EXPORT)) {
-                    setExpectationForLookAhead(
-                        "Unexpected top-level construct - invalid invocation found;"
-                    );
-                }
-
-                if (found_ExportPoint && matchAny(EXPORT)) {
-                    setExpectationForLookAhead(
-                        "Unexpected top-level construct - duplicate occurence found;"
-                    );
-                }
-                
-                if (!found_ExportPoint && matchAny(EXPORT)) {
-                    found_ExportPoint = true;
-                    advance(); // @HINT: consume the `EXPORT` token and discard it
-        
-                    _export = parseExport();
-                    continue;
-                }
-            } catch (Exception ex) {
-                _exceptions.add(ex);
-
-                // @TODO: Replace `synchronize()` with `synchronizeProgram()` later on
-                synchronize();
-            }
-            break;
-        }
-
-        if (!found_ExportPoint) {
-            _exceptions.add(
-                error(
-                    peek(),
-                    "No `export` statement found for module"
-                )
-            );
-        }
-
-        if (_exceptions.size() > 0) {
+        if (!_exceptions.isEmpty()) {
+            ParseException parseError = new ParseException("Syntax error encountered");
             parseError.setExceptions(_exceptions);
             throw parseError;
         }
 
-        return new Program(
-            _module,
-            _requires,
-            _definitions,
-            _main,
-            _export
+        return new Program(start, _module, _requires, _definitions, _main, _export);
+    }
+
+    /**
+     * topleveldefn := globaldefnstatement | implementation | constant 
+     *               | ( structure | enumeration | traitform ), [ terminator ] ;
+     */
+    private Stmt parseTopLevelDefinition() {
+        Token next = peek();
+
+        return switch (next.getType()) {
+            case DEF -> parseGlobalDefinition();
+            case STRUCT -> parseStruct();
+            case ENUM -> parseEnumeration();
+            case TRAIT -> parseTrait();
+            case IMPLEMENTATION -> parseImplementation();
+            case CONST -> parseVarDeclaration();
+            case STATIC -> {
+                if (peekSecond().getType() == VAR) {
+                    error(peekSecond(), "`var` cannot be used in the global scope; use `def` or `const`");
+                }
+                yield parseVarDeclaration();
+            }
+            case VAR -> throw fail(next, "`var` cannot be used in the global scope; use `def` or `const`");
+            default -> throw fail(next, "Unexpected top-level construct - '" + next.getImage() + "'");
+        };
+    }
+
+    private Module parseModule() {
+        advance(); // @HINT: consume the `MODULE` token and discard it
+        expect(COLON, "Expected ':' after `package`");
+        Token path = expect(STRING, "Expected [module name] after ':'");
+        expect(SEMICOLON, "Expected ';' after [module name]");
+        return new Module(path);
+    }
+
+    private Require parseRequire() {
+        advance(); // @HINT: consume the `REQUIRE` token and discard it
+        expect(COLON, "Expected ':' after `require`");
+        Token path = expect(STRING, "Expected string representing module path");
+
+        Token alias = null;
+        if (consumeIf(ALIASER)) {
+            alias = expect(IDENTIFIER, "Expected <identifier> after `as`");
+        }
+
+        expect(SEMICOLON, "Expected ';' after [module path]");
+        return new Require(path, alias);
+    }
+
+    /**
+     * exportstatement := export, openbrace, exportitem, { comma, exportitem }, closebrace, terminator ;
+     */
+    private Export parseExport() {
+        Token token = advance(); // @HINT: consume the `EXPORT` token and keep it
+        expect(LBRACE, "Expected '{' after `export`");
+
+        List<Token> items = new ArrayList<>();
+        do {
+            if (!matchAny(STAR, TYPE_CUSTOM, IDENTIFIER)) {
+                setExpectationForLookAhead("Expected '*', [type name] or [identifier] in `export` list");
+            }
+            items.add(advance());
+        } while (consumeIf(COMMA));
+
+        expect(RBRACE, "Expected '}' after `export` list");
+        expect(SEMICOLON, "Expected ';' after `export` list");
+        return new Export(token, items);
+    }
+
+    /**
+     * mainblock := begin, cursor, parameters, returnsignature, { blockstatement }, end, [ terminator ] ;
+     */
+    private MainBlock parseEntryRoot() {
+        Token token = advance(); // @HINT: consume the `BEGIN` token and keep it
+        expect(COLON, "Expected ':' after `begin`");
+        List<Parameter> params = parseParameters();
+        ReturnSignature signature = parseReturnSignature();
+
+        List<Stmt> body = parseStatementsUntil(END);
+        expect(END, "Expected `end` after [`begin` block body]");
+        consumeIf(SEMICOLON);
+
+        return new MainBlock(token, params, signature, new Block(token, body));
+    }
+
+    /* =========================
+       DEFINITIONS
+       ========================= */
+
+    /**
+     * globaldefnstatement := def, cursor, [ effectmarker ], identifier, ( fdefnbody | expression ), terminator ;
+     */
+    private Stmt parseGlobalDefinition() {
+        Token keyword = advance(); // @HINT: consume the `DEF` token and keep it
+        expect(COLON, "Expected ':' after `def`");
+        boolean marked = parseEffectMarker();
+        Token name = expect(IDENTIFIER, "Expected [function name] or [constant name] after ':'");
+
+        if (check(LPAREN)) {
+            Function function = parseFunctionRest(name, true, marked);
+            expect(SEMICOLON, "Expected ';' after [function body]");
+            return function;
+        }
+
+        if (marked) {
+            setExpectationForLookAhead("Expected '(' because only functions can be marked with `<%IO>`");
+        }
+
+        TypeRef type = isTypeStart() ? parseType() : null;
+        Expr value = parseTernary();
+        expect(SEMICOLON, "Expected ';' after [constant value]");
+        return new VariableDeclaration(
+            keyword, false, List.of(new Declarator(name, type, null, keyword, value))
         );
     }
 
-    public ParseTree parse () throws ParseException {
-         Program prog = parseProgram();
+    /**
+     * effectmarker := lt, modulo, "IO", gt ;
+     */
+    private boolean parseEffectMarker() {
+        if (!consumeIf(LESS)) return false;
 
-         return new ParseTree(prog);
+        expect(MODULO, "Expected '%' after '<'");
+        Token effect = expect(IDENTIFIER, "Expected [effect name] after '%'");
+        if (!effect.getImage().equals("IO")) {
+            error(effect, "Unknown effect; the only effect is `IO`");
+        }
+        expect(GREATER, "Expected '>' after `IO`");
+        return true;
     }
 
-    private Stmt parseVarDeclaration() throws Exception {
+    private Function parseFunctionRest(Token name, boolean isGlobal, boolean marked) {
+        List<Parameter> params = parseParameters();
+        ReturnSignature signature = parseReturnSignature();
+        Block body = parseBlock("`function`", ReturnOwner.FUNCTION);
+        return new Function(name, params, signature, body, isGlobal, marked);
+    }
 
-        List<Expr> declarations = new ArrayList<>();
+    /**
+     * parameters := openbracket, [ void | identifier, [ typename ], { comma, identifier, [ typename ] } ], closebracket ;
+     */
+    private List<Parameter> parseParameters() {
+        expect(LPAREN, "Expected '('");
+        List<Parameter> params = new ArrayList<>();
 
+        if (!consumeIf(VOID) && !check(RPAREN)) {
+            do {
+                Token name = expect(IDENTIFIER, "Expected [parameter name], with its type after it");
+                params.add(new Parameter(name, isTypeStart() ? parseType() : null));
+            } while (consumeIf(COMMA));
+        }
+
+        expect(RPAREN, "Expected ')' or ',' after [parameter list]");
+        return params;
+    }
+
+    /**
+     * returnsignature := [ typename | void ], [ signlink, ".Err" ] ;
+     */
+    private ReturnSignature parseReturnSignature() {
+        boolean isVoid = consumeIf(VOID);
+        TypeRef type = !isVoid && isTypeStart() ? parseType() : null;
+        boolean ejects = false;
+
+        if (consumeIf(DOUBLE_ARROW)) {
+            expect(TYPE_ERR, "Expected `.Err` after '->>'");
+            ejects = true;
+        }
+        return new ReturnSignature(type, isVoid, ejects);
+    }
+
+    /**
+     * typename := [ "&" ], ( type | usertype | identifier ), [ lt, typename, { comma, typename }, gt ], 
+     *             { opencue, [ assignmentoperator, int ], closecue } ;
+     */
+    private TypeRef parseType() {
+        boolean reference = consumeIf(BIT_AND);
+
+        if (!isTypeStart()) {
+            setExpectationForLookAhead("Expected [type]");
+        }
+        Token name = advance();
+
+        List<TypeRef> arguments = new ArrayList<>();
+        if (consumeIf(LESS)) {
+            do {
+                arguments.add(parseType());
+            } while (consumeIf(COMMA));
+            closeTypeArguments();
+        }
+
+        List<Long> dimensions = new ArrayList<>();
+        while (consumeIf(LBRACKET)) {
+            long maximum = -1;
+            if (consumeIf(ASSIGN)) {
+                maximum = toWholeNumber(expect(INT_LITERAL, "Expected [maximum size] after '='"));
+            }
+            expect(RBRACKET, "Expected ']' after '['");
+            dimensions.add(maximum);
+        }
+
+        return new TypeRef(name, arguments, dimensions, reference);
+    }
+
+    /**
+     * @HINT: In `.arr<.arr<.int>>` the tokenizer reads the end as one `>>`. 
+     * Give the second half back so that the outer type can close too.
+     */
+    private void closeTypeArguments() {
+        if (check(SHIFT_RIGHT)) {
+            Token both = advance();
+            if (activeAttempts > 0) {
+                consumedTokens.removeLast();
+                consumedTokens.addLast(new Token(GREATER, ">", both.getLineNumber(), both.getColumnNumber()));
+            }
+            backtrackOnToken(new Token(GREATER, ">", both.getLineNumber(), both.getColumnNumber() + 1));
+            return;
+        }
+        expect(GREATER, "Expected '>' after [type arguments]");
+    }
+
+    private boolean isTypeStart() {
+        return matchAny(TYPE_NAMES) || check(BIT_AND) || check(IDENTIFIER);
+    }
+
+    private List<TypeParameter> parseTypeParameters() {
+        List<TypeParameter> parameters = new ArrayList<>();
+        if (consumeIf(LESS)) {
+            do {
+                Token name = expect(IDENTIFIER, "Expected [type parameter]");
+                parameters.add(new TypeParameter(name, consumeIf(ASSIGN) ? parseType() : null));
+            } while (consumeIf(COMMA));
+            expect(GREATER, "Expected '>' after [type parameters]");
+        }
+        return parameters;
+    }
+
+    private Struct parseStruct() {
+        advance(); // @HINT: consume the `STRUCT` token and discard it
+        Token name = expect(IDENTIFIER, "Expected [struct name] after `struct`");
+        List<TypeParameter> typeParameters = parseTypeParameters();
+        expect(LBRACE, "Expected '{' after [struct name]");
+
+        List<FieldDeclaration> fields = new ArrayList<>();
         do {
-            if (declarations.size() > 0) {
-                advance(); // @HINT: consume the `COMMA` token and discard it
+            if (check(RBRACE)) break; // @HINT: a trailing comma is allowed
+            fields.add(parseField());
+        } while (consumeIf(COMMA));
+
+        expect(RBRACE, "Expected '}' or ',' after [struct field]");
+        consumeIf(SEMICOLON);
+        return new Struct(name, typeParameters, fields);
+    }
+
+    private FieldDeclaration parseField() {
+        Token name = expect(IDENTIFIER, "Expected [field name]");
+        return new FieldDeclaration(name, parseType());
+    }
+
+    private Enumeration parseEnumeration() {
+        advance(); // @HINT: consume the `ENUM` token and discard it
+        Token name = expect(IDENTIFIER, "Expected [enum name] after `enum`");
+        List<TypeParameter> typeParameters = parseTypeParameters();
+        expect(LBRACE, "Expected '{' after [enum name]");
+
+        List<EnumItem> items = new ArrayList<>();
+        do {
+            if (check(RBRACE)) break; // @HINT: a trailing comma is allowed
+            items.add(parseEnumItem());
+        } while (consumeIf(COMMA));
+
+        expect(RBRACE, "Expected '}' or ',' after [enum item]");
+        consumeIf(SEMICOLON);
+        return new Enumeration(name, typeParameters, items);
+    }
+
+    /**
+     * enumitem := [ visibility ], identifier, [ enumitemtuple | enumitemstruct ], [ assignmentoperator, expression ] ;
+     */
+    private EnumItem parseEnumItem() {
+        boolean isPublic = !(isVisibility(peek()) && peek().getImage().equals("priv"));
+        if (isVisibility(peek()) && peekSecond().getType() == IDENTIFIER) advance();
+
+        Token name = expect(IDENTIFIER, "Expected [enum item name]");
+        List<TypeRef> types = new ArrayList<>();
+        List<FieldDeclaration> fields = new ArrayList<>();
+
+        if (consumeIf(LPAREN)) {
+            if (consumeIf(LBRACE)) {
+                do {
+                    if (check(RBRACE)) break;
+                    fields.add(parseField());
+                } while (consumeIf(COMMA));
+                expect(RBRACE, "Expected '}' or ',' after [enum item field]");
+            } else {
+                do {
+                    types.add(parseType());
+                } while (consumeIf(COMMA));
             }
+            expect(RPAREN, "Expected ')' after [enum item payload]");
+        }
 
-            setExpectationForTokenType(IDENTIFIER, "Expected [variable name] after `var`");
-            Token name = advance(); // @HINT: consume the `IDENTIFIER` token and keep it
+        Expr value = consumeIf(ASSIGN) ? parseTernary() : null;
+        return new EnumItem(name, isPublic, List.copyOf(types), List.copyOf(fields), value);
+    }
 
-            Expr initializer = null;
-            Token operator = null;
+    private Trait parseTrait() {
+        advance(); // @HINT: consume the `TRAIT` token and discard it
+        Token name = expect(IDENTIFIER, "Expected [trait name] after `trait`");
+        expect(LBRACE, "Expected '{' after [trait name]");
 
-            if (matchAny(ASSIGN)) {
-                operator = advance(); // @HINT: consume the `ASSIGN` token and keep it
-            }
-
-            if (operator == null) {
-                if (matchAny(COMMA)) {
-                    declarations.add(new Variable(name, "var"));
-                    continue;
+        Token inheritedName = null;
+        List<Token> inheritedFields = new ArrayList<>();
+        if (consumeIf(INHERITS)) {
+            inheritedName = expect(IDENTIFIER, "Expected [struct name] after `inherits`");
+            expect(LBRACE, "Expected '{' after [struct name]");
+            do {
+                if (!matchAny(STAR, IDENTIFIER)) {
+                    setExpectationForLookAhead("Expected '*' or [field name]");
                 }
+                inheritedFields.add(advance());
+            } while (consumeIf(COMMA));
+            expect(RBRACE, "Expected '}' after [inherited fields]");
+            expect(SEMICOLON, "Expected ';' after `inherits` block");
+        }
 
-                setExpectationForLookAhead("Expected [assignment operator] after [variable name]");
+        List<FieldDeclaration> fields = new ArrayList<>();
+        List<Function> functions = new ArrayList<>();
+        do {
+            if (check(RBRACE)) break;
+            Token member = expect(IDENTIFIER, "Expected [field name] or [function name]");
+            if (check(LPAREN)) {
+                List<Parameter> params = parseParameters();
+                functions.add(new Function(member, params, parseReturnSignature(), null, false, false));
+            } else {
+                fields.add(new FieldDeclaration(member, parseType()));
+            }
+        } while (consumeIf(COMMA));
+
+        expect(RBRACE, "Expected '}' or ',' after [trait member]");
+        consumeIf(SEMICOLON);
+        return new Trait(name, inheritedName, inheritedFields, fields, functions);
+    }
+
+    /**
+     * implementation := impl, [ abstract ], identifier, [ binder, identifier ], implblock ;
+     */
+    private Implementation parseImplementation() {
+        advance(); // @HINT: consume the `IMPLEMENTATION` token and discard it
+        boolean isAbstract = consumeIf(QUALIFIER);
+        Token name = expect(IDENTIFIER, "Expected [implementation name] after `impl`");
+        Token traitName = consumeIf(MODIFIER) ? expect(IDENTIFIER, "Expected [trait name] after `on`") : null;
+        expect(LBRACE, "Expected '{' after [implementation name]");
+
+        List<ImplementationItem> items = new ArrayList<>();
+        while (!check(RBRACE)) {
+            Token next = peek();
+
+            if (next.getImage().equals("init") && next.getType() == IDENTIFIER) {
+                advance();
+                insideInit = true;
+                try {
+                    items.add(new ImplementationItem(null, parseFunctionRest(next, false, false), null));
+                } finally {
+                    insideInit = false;
+                }
+                continue;
             }
 
-            initializer = parseExpression(false);
+            if (next.getImage().equals("entry") && next.getType() == IDENTIFIER) {
+                advance();
+                expect(LPAREN, "Expected '(' after `entry`");
+                expect(SELF, "Expected `self&` after '('");
+                expect(RPAREN, "Expected ')' after `self&`");
+                Block body = parseBlock("`entry`", ReturnOwner.FUNCTION);
+                items.add(new ImplementationItem(null, new Function(
+                    next, List.of(), ReturnSignature.NONE, body, false, false
+                ), null));
+                continue;
+            }
 
-            declarations.add(new Assignment(new Variable(name, "var"), operator, initializer));
-
-        } while (matchAny(COMMA));
-
-        if (matchAny(SEMICOLON)) {
-            advance(); // @HINT: consume the `SEMICOLON` token and discard it
+            Token visibility = isVisibility(next) ? advance() : null;
+            expect(CONS, "Expected `init`, `entry` or '|>' inside `impl`");
+            expect(SELF, "Expected `self&` after '|>'");
+            expect(COLON, "Expected ':' after `self&`");
+            Token function = expect(IDENTIFIER, "Expected [function name] after ':'");
+            items.add(new ImplementationItem(visibility, parseFunctionRest(function, false, false), null));
+            consumeIf(SEMICOLON);
         }
 
-        return new ExpressionSet(declarations);
+        expect(RBRACE, "Expected '}' after [`impl` body]");
+        expect(SEMICOLON, "Expected ';' after [`impl` body]");
+        return new Implementation(name, isAbstract, traitName, items);
     }
-    
-    private Stmt parseIf() throws Exception {
-        setExpectationForTokenType(LPAREN, "Expected '(' after `if`");
-        advance(); // @HINT: consume the `LPAREN` token and discard it
 
-        Expr IfCondition = parseExpression(false);
+    private boolean isVisibility(Token token) {
+        return token.getType() == IDENTIFIER
+            && (token.getImage().equals("publ") || token.getImage().equals("priv"));
+    }
 
-        setExpectationForTokenType(RPAREN, "Expected ')' after `if` [condition expression]");
-        advance(); // @HINT: consume the `RPAREN` token and discard it
+    /* =========================
+       STATEMENTS
+       ========================= */
 
-        Stmt thenBranch = parseBlock('`if`');
+    private Stmt parseStatement() {
+        return switch (peek().getType()) {
+            case IF -> parseIf();
+            case WHILE -> parseWhile();
+            case DO -> parseDoWhile();
+            case FOR -> parseFor();
+            case SWITCH -> parseSwitch();
+            case VAR, CONST, STATIC -> {
+                /* @HINT: `var name (` starts a local function; everything else is a variable */
+                if (check(VAR) && peekSecond().getType() == IDENTIFIER
+                        && lookAhead(3).getType() == LPAREN) {
+                    advance();
+                    Function function = parseFunctionRest(advance(), false, false);
+                    consumeIf(SEMICOLON);
+                    yield function;
+                }
+                if (check(VAR) && peekSecond().getType() == LESS) {
+                    error(peekSecond(), "Only `def` functions can be marked with `<%IO>`");
+                }
+                yield parseVarDeclaration();
+            }
+            case STRUCT -> parseStruct();
+            case ENUM -> parseEnumeration();
+            case TRAIT -> parseTrait();
+            case RETURN -> parseReturn();
+            case BREAK -> {
+                Token token = advance();
+                expect(SEMICOLON, "Expected ';' after `break`");
+                yield new Break(token);
+            }
+            case CONTINUE -> {
+                Token token = advance();
+                expect(SEMICOLON, "Expected ';' after `continue`");
+                yield new Continue(token);
+            }
+            case PANIC_ON -> {
+                Token token = advance();
+                Variable error = new Variable(expect(IDENTIFIER, "Expected <identifier> after `panic_on`"));
+                expect(SEMICOLON, "Expected ';' after [error-identifier]");
+                yield new PanicOn(token, error);
+            }
+            case EJECT_ON -> {
+                Token token = advance();
+                Variable error = new Variable(expect(IDENTIFIER, "Expected <identifier> after `eject_on`"));
+                expect(SEMICOLON, "Expected ';' after [error-identifier]");
+                yield new EjectOn(token, error);
+            }
+            case DEFER -> parseDefer();
+            case INVARIANTS -> parseInvariants();
+            case ARROW -> {
+                advance(); // @HINT: consume the `ARROW` token and discard it
+                yield parseInvariants();
+            }
+            case PAUSE -> parsePause();
+            case SYNC, RELEASE -> {
+                Token token = advance();
+                expect(COLON, "Expected ':' after `" + token.getImage() + "`");
+                Expr target = parsePostfix();
+                requireAssignable(target, token);
+                expect(SEMICOLON, "Expected ';' after [variable]");
+                yield new Synchronize(token, target);
+            }
+            case YIELD -> {
+                Token token = advance();
+                expect(SEMICOLON, "Expected ';' after `yield_if_needed`");
+                yield new Synchronize(token, null);
+            }
+            case MATCH -> {
+                Token token = peek();
+                Expr match = parseMatch();
+                consumeIf(SEMICOLON);
+                yield new ExpressionSet(token, List.of(match));
+            }
+            case DEF -> throw fail(peek(), "`def` can only be used in the global scope");
+            default -> parseExpressionStatement();
+        };
+    }
 
-        List<Stmt> elifs = new ArrayList<>();
+    /**
+     * expressionstatement := ( assignment | postfix | increment_prefix | decrement_prefix ), terminator ;
+     * callstatement       := [ stringliteral, comma ], trialexpression, terminator ;
+     */
+    private Stmt parseExpressionStatement() {
+        Token token = peek();
 
-        while (matchAny(ELIF)) {
-            advance(); // @HINT: consume the `ELIF` token and discard it
-
-            setExpectationForTokenType(LPAREN, "Expected '(' after `elif`");
-            advance(); // @HINT: consume the `LPAREN` token and discard it
-
-            Expr elIfCondition = parseExpression(false);
-
-            setExpectationForTokenType(RPAREN, "Expected ')' after `elif` [condition expression]");
-            advance(); // @HINT: consume the `RPAREN` token and discard it
-
-            Stmt block = parseBlock('`else if`');
-
-            elifs.add(new If(elIfCondition, block, List.of(), null));
+        /* @HINT: `priv |> age = $age;` is only meaningful inside `init` */
+        if (insideInit && isVisibility(token) && peekSecond().getType() == CONS) {
+            /* @TODO: Keep the visibility once `impl` blocks reach code generation */
+            advance();
+            advance();
+            token = peek();
         }
 
-        Stmt elseBranch = null;
-
-        if (matchAny(ELSE)) {
-            advance(); // @HINT: consume the `ELSE` token and discard it
-
-            elseBranch = parseBlock('`else`');
+        Expr prefix = null;
+        if (matchAny(STRING, FORMATTED_STRING) && peekSecond().getType() == COMMA) {
+            prefix = parsePrimary();
+            advance(); // @HINT: consume the `COMMA` token and discard it
+            setExpectationForTokenType(CALL, "Expected `call` after ','");
         }
 
-        return new If(ifCondition, thenBranch, elifs, elseBranch);
-    }
-    
-    private Stmt parseWhile() throws Exception {
-        setExpectationForTokenType(LPAREN, "Expected '(' after `while`");
-        advance(); // @HINT: consume the `LPAREN` token and discard it
+        Expr expr = prefix == null ? parseExpression() : parseTrial(prefix);
 
-        Expr condition = parseExpression(false);
+        boolean hasEffect = expr instanceof Assignment || expr instanceof Call || expr instanceof Trial
+            || (expr instanceof Unary unary && (unary.getOperator().getType() == INCREMENT
+                || unary.getOperator().getType() == DECREMENT));
+        if (!hasEffect) {
+            error(token, "Expected [statement] where the expression '"
+                + new ExpressionSubTreePrinter().print(expr) + "' is found; its value is not used");
+        }
 
-        setExpectationForTokenType(RPAREN, "Expected ')' after [condition]");
-        advance(); // @HINT: consume the `RPAREN` token and discard it
-
-        Stmt body = parseBlock('`while`');
-
-        return new While(condition, body);
-    }
-    
-    private Stmt parseDoWhile() throws Exception {
-        Stmt body = parseBlock('`do while`');
-
-        setExpectationForTokenType(WHILE, "Expected 'while' after [do block]");
-        advance(); // @HINT: consume the `WHILE` token and discard it
-
-        setExpectationForTokenType(LPAREN, "Expected '(' after `while`");
-        advance(); // @HINT: consume the `LPAREN` token and discard it
-
-        Expr condition = parseExpression(false);
-
-        setExpectationForTokenType(RPAREN, "Expected ')' after [condition]");
-        advance(); // @HINT: consume the `RPAREN` token and discard it
-
-        return new DoWhile(body, condition);
+        expect(SEMICOLON, "Expected ';' after [statement]");
+        return new ExpressionSet(token, List.of(expr));
     }
 
-    private Stmt parseFor() throws Exception {
-        setExpectationForTokenType(LPAREN, "Expected '(' (after `for`)");
-        advance(); // @HINT: consume the `LPAREN` token and discard it
+    /**
+     * simpledeclunit := [ static ], ( var | const ), declexpression, { comma, declexpression }, terminator ;
+     */
+    private VariableDeclaration parseVarDeclaration() {
+        boolean isStatic = consumeIf(STATIC);
+        if (!matchAny(VAR, CONST)) {
+            setExpectationForLookAhead("Expected `var` or `const` after `static`");
+        }
+        Token keyword = advance();
+
+        List<Declarator> declarators = new ArrayList<>();
+        do {
+            Token name = expect(IDENTIFIER, "Expected [variable name]");
+            TypeRef type = isTypeStart() ? parseType() : null;
+            Token variant = null;
+            if (type != null && consumeIf(TERK)) {
+                variant = expect(IDENTIFIER, "Expected [enum item name] after `of`");
+            }
+
+            Token operator = null;
+            Expr value = null;
+            if (check(ASSIGN)) {
+                operator = advance();
+                value = parseExpression();
+            }
+            declarators.add(new Declarator(name, type, variant, operator, value));
+        } while (consumeIf(COMMA));
+
+        expect(SEMICOLON, "Expected ';' or ',' after [variable declaration]");
+        return new VariableDeclaration(keyword, isStatic, declarators);
+    }
+
+    private If parseIf() {
+        Token token = advance(); // @HINT: consume the `IF`/`ELIF` token and keep it
+        Expr condition = parseCondition(token.getImage());
+        Block thenBranch = parseBlock("`" + token.getImage() + "`", returnOwner);
+
+        List<If> elifs = new ArrayList<>();
+        Block elseBranch = null;
+
+        if (token.getType() == IF) {
+            while (check(ELIF)) {
+                elifs.add(parseIf());
+            }
+            if (consumeIf(ELSE)) {
+                elseBranch = parseBlock("`else`", returnOwner);
+            }
+        }
+        return new If(token, condition, thenBranch, elifs, elseBranch);
+    }
+
+    private Expr parseCondition(String owner) {
+        expect(LPAREN, "Expected '(' after `" + owner + "`");
+        Expr condition = parseExpression();
+        expect(RPAREN, "Expected ')' after `" + owner + "` [condition expression]");
+        return condition;
+    }
+
+    private Stmt parseWhile() {
+        Token token = advance(); // @HINT: consume the `WHILE` token and keep it
+        Expr condition = parseCondition("while");
+        return new While(token, condition, parseBlock("`while`", returnOwner));
+    }
+
+    private Stmt parseDoWhile() {
+        Token token = advance(); // @HINT: consume the `DO` token and keep it
+        Block body = parseBlock("`do`", returnOwner);
+        expect(WHILE, "Expected `while` after [do block]");
+        Expr condition = parseCondition("while");
+        consumeIf(SEMICOLON);
+        return new DoWhile(token, body, condition);
+    }
+
+    /**
+     * basicforstatement    := for, openbracket, ( simpledeclunit | [ expression ], terminator ), [ expression ], 
+     *                         terminator, [ expression ], closebracket, scopeblock ;
+     * abridgedforstatement := for, openbracket, identifier, in, expression, [ "..", expression ], closebracket, scopeblock ;
+     */
+    private Stmt parseFor() {
+        Token token = advance(); // @HINT: consume the `FOR` token and keep it
+        expect(LPAREN, "Expected '(' after `for`");
+
+        if (check(IDENTIFIER) && peekSecond().getType() == SINK) {
+            Token name = advance();
+            advance(); // @HINT: consume the `SINK` token and discard it
+            Expr iterable = parseTernary();
+            Expr rangeEnd = consumeIf(RANGE) ? parseTernary() : null;
+            expect(RPAREN, "Expected ')' after [range] or [array]");
+            return new ForIn(token, name, iterable, rangeEnd, parseBlock("`for`", returnOwner));
+        }
 
         // @HINT: initializer part (can be empty)
         Stmt initializer = null;
-
-        if (!matchAny(SEMICOLON)) {
-            initializer = parseExpression(true);
+        if (matchAny(VAR, CONST, STATIC)) {
+            initializer = parseVarDeclaration();
+        } else if (!consumeIf(SEMICOLON)) {
+            initializer = parseExpressionStatement();
         }
-
-        setExpectationForTokenType(SEMICOLON, "Expected ';'");
-        advance(); // @HINT: consume the `SEMICOLON` token and discard it
 
         // @HINT: condition part (can be empty too)
-        Expr condition = null;
-
-        if (!matchAny(SEMICOLON)) {
-            condition = parseExpression(true);
-        }
-
-        setExpectationForTokenType(SEMICOLON, "Expected ';'");
-        advance(); // @HINT: consume the `SEMICOLON` token and discard it
+        Expr condition = check(SEMICOLON) ? null : parseExpression();
+        expect(SEMICOLON, "Expected ';' after `for` [condition expression]");
 
         // @HINT: increment part (also possibly empty)
-        Expr increment = null;
+        Expr increment = check(RPAREN) ? null : parseExpression();
+        expect(RPAREN, "Expected ')' after `for` header");
 
-        if (!matchAny(RPAREN)) {
-            increment = parseExpression(false);
-        }
-
-        setExpectationForTokenType(RPAREN, "Expected ')'");
-        advance(); // @HINT: consume the `RPAREN` token and discard it
-
-        Stmt body = parseBlock('`for`');
-
-        return new For(initializer, condition, increment, body);
+        return new For(token, initializer, condition, increment, parseBlock("`for`", returnOwner));
     }
 
-    private Stmt parseSwitch() throws Exception {
-        setExpectationForTokenType(LPAREN, "Expected '(' after `switch`");
-        advance(); // @HINT: consume the `LPAREN` token and discard it
+    private Stmt parseSwitch() {
+        Token token = advance(); // @HINT: consume the `SWITCH` token and keep it
+        Expr expr = parseCondition("switch");
+        expect(LBRACE, "Expected '{' after ')'");
 
-        Expr expr = parseExpression(false);
+        List<SwitchCase> cases = new ArrayList<>();
+        Block defaultBranch = null;
 
-        setExpectationForTokenType(RPAREN, "Expected ')' after [switch expression/value]");
-        advance(); // @HINT: consume the `RPAREN` token and discard it
+        while (check(CASE)) {
+            List<Expr> labels = new ArrayList<>();
+            Token first = peek();
 
-        setExpectationForTokenType(LBRACE, "Expected '{' after '('");
-        advance(); // @HINT: consume the `LBRACE` token and discard it
-
-        List<Case> cases = new ArrayList<>();
-        Stmt defaultBranch = null;
-
-        boolean foundCase_Keyword = false;
-        boolean foundDefault_Keyword = false;
-
-        while (!matchAny(RBRACE)) {
-
-            /* @HINT: Cannot have a `default` statement before a `case` statement */
-            if (!foundDefault_Keyword && matchAny(CASE)) {
-                advance(); // @HINT: consume the `CASE` token and discard it
-                Expr value = parseExpression(false);
-
-                setExpectationForTokenType(COLON, "Expected ':' after [case expression/value]");
-                advance(); // @HINT: consume the `COLON` token and discard it
-
-                List<Stmt> body = new ArrayList<>();
-                
-                while (!check(CASE) && !check(RBRACE)) {
-                    if (matchAny(CONTINUE)) {
-                        advance(); // @HINT: consume the `CONTINUE` token and discard it
-                        statements.add(parseContinue(false));
-                    } else {
-                        body.add(parseStatement());
-                    }
-                }
-
-                foundCase_Keyword = true;
-                cases.add(new Switch.Case(value, body));
+            /* @HINT: Labels with nothing between them share one body */
+            while (consumeIf(CASE)) {
+                labels.add(parseBeforeColon("Expected ':' after [case expression/value]"));
+                expect(COLON, "Expected ':' after [case expression/value]");
             }
-
-            /* @HINT: Cannot have more than one `default` statement */
-            else if (!foundDefault_Keyword && matchAny(DEFAULT)) {
-                advance(); // @HINT: consume the `DEFAULT` token and discard it
-
-                setExpectationForTokenType(COLON, "Expected ':' after `default`");
-                advance(); // @HINT: consume the `COLON` token and discard it
-
-                List<Stmt> body = new ArrayList<>();
-
-                while (!check(RBRACE)) {
-                    if (matchAny(CONTINUE)) {
-                        advance(); // @HINT: consume the `CONTINUE` token and discard it
-                        statements.add(parseContinue(false));
-                    } else {
-                        body.add(parseStatement());
-                    }
-                }
-
-                foundDefault_Keyword = true;
-                defaultBranch = new Block(body);
-            }
-
-            // @HINT: Check for probable error states:
-
-            // @INFO
-            // e.g. having a case after a default block
-            if (foundDefault_Keyword && matchAny(CASE)) {
-                setExpectationForLookAhead("Expected 'break' after `default`");
-            }
-
-            // @INFO
-            // e.g. having a default block after a default block
-            if (foundDefault_Keyword && matchAny(DEFAULT)) {
-                setExpectationForLookAhead("Expected 'break' after `default`");
-            }
-
-            /* @HINT: Deal with non-fall-through cases and a single default */
-            if ((foundCase_Keyword && !matchAny(CASE)) || foundDefault_Keyword) {
-                String type = foundDefault_Keyword ? "default" : "case";
-                setExpectationForTokenType(BREAK, "Expected `break` after ["+type+" block body]");
-                advance(); // @HINT: consume the `BREAK` token and discard it
-
-                parseBreak(false); // @HINT: discard break statement details
-            }
-
-            /* @HINT: Deal with fall-through cases */
-            continue;
+            cases.add(new SwitchCase(List.copyOf(labels), parseCaseBody(first)));
         }
 
-        setExpectationForTokenType(RBRACE, "Expected '}' after [switch statement body]");
-        advance(); // @HINT: consume the `RBRACE` token and discard it
+        if (check(DEFAULT)) {
+            Token first = advance();
+            expect(COLON, "Expected ':' after `default`");
+            defaultBranch = parseCaseBody(first);
+            if (check(CASE)) {
+                setExpectationForLookAhead("Expected `default` to be the last branch of `switch`");
+            }
+        }
 
-        return new Switch(expr, cases, defaultBranch);
+        expect(RBRACE, "Expected `case`, `default` or '}' in `switch`");
+        return new Switch(token, expr, cases, defaultBranch);
     }
 
-    private Stmt parseFunction(boolean isGlobalDefinition, Token functionName) throws Exception {
-        setExpectationForTokenType(LPAREN, "Expected '(' after [function name]");
-        advance(); // @HINT: consume the `LPAREN` token and discard it
+    private Block parseCaseBody(Token owner) {
+        List<Stmt> body = parseStatementsUntil(CASE, DEFAULT, RBRACE);
+        Stmt last = body.isEmpty() ? null : body.get(body.size() - 1);
 
-        List<Token> params = new ArrayList<>();
-        if (!matchAny(RPAREN)) {
-            boolean startFlag = true;
-            do {
-                if (params.size() > 0) {
-                    advance(); // @HINT: consume the `COMMA` token and discard it
-                }
-
-                String message = startFlag
-                ? "Expected [function parameter] after '('"
-                : "Expected [function parameter] after ','";
-
-                setExpectationForTokenType(IDENTIFIER, message);
-                params.add(advance()); // @HINT: consume each `IDENTIFIER` token and keep it
-                startFlag = false;
-            } while (matchAny(COMMA));
+        /* @HINT: Falling through into the next case is only possible with an empty body */
+        if (!(last instanceof Break || last instanceof Return || last instanceof Continue
+                || last instanceof PanicOn || last instanceof EjectOn)) {
+            setExpectationForLookAhead("Expected `break` after [`" + owner.getImage() + "` body]");
         }
-
-        setExpectationForTokenType(RPAREN, "Expected ')' or ',' after [function parameter]");
-        advance(); // @HINT: consume the `RPAREN` token and discard it
-
-        Stmt body = parseBlock('`function`');
-        
-        if (isGlobalDefinition) {
-            setExpectationForTokenType(SEMICOLON, "Expected ';' after [`function` declaration body]");
-            advance(); // @HINT: consume the `SEMICOLON` token and discard it
-        } else {
-            if (matchAny(SEMICOLON)) {
-                advance(); // @HINT: consume the `SEMICOLON` token and discard it
-            }
-        }
-
-        return new Function(functionName, params, body, isGlobalDefinition);
+        return new Block(owner, body);
     }
 
-
-    /* ===========================
-       RIGHT-RECURSIVE EXTRACTION
-       ========================== */
-
-    public Expr parseExpression(boolean isDelimited) throws Exception {
-        Expr expr = return parseAssignment();
-
-        if (isDelimited) {
-            setExpectationForTokenType(SEMICOLON, "Expected ';' after [expression]");
-            advance(); // @HINT: consume the `SEMICOLON` token and discard it
+    private Stmt parseReturn() {
+        Token token = advance(); // @HINT: consume the `RETURN` token and keep it
+        Expr value = matchAny(SEMICOLON, RBRACE, END) ? null : parseExpression();
+        if (check(COMMA)) {
+            error(peek(), "A function returns one value only; Antro does not support multiple return values");
         }
-
-        return expr;
+        if (!matchAny(RBRACE, END)) {
+            expect(SEMICOLON, "Expected ';' after `retn` [value]");
+        }
+        return new Return(token, value, returnOwner);
     }
 
-    private Expr parseExpressionWithSync(boolean isDelimited) {
+    /**
+     * deferstatement := defer, ( [ link ], openbrace, { blockstatement | pausestatement }, closebrace, [ terminator ]
+     *                 | link, invariants, scopeblock, [ terminator ] ) ;
+     */
+    private Stmt parseDefer() {
+        Token token = advance(); // @HINT: consume the `DEFER` token and keep it
+        boolean linked = consumeIf(ARROW);
+        boolean outerDefer = insideDefer;
+        insideDefer = true;
 
         try {
-            return parseExpression(isDelimited);
-
-        } catch (Exception error) {
-
-            /* @TODO: Use `_exceptions` field member o this `Parser` class to collect `error` */
-
-            synchronizeExpression();
-
-            return null; /* @SMELL: */
+            if (linked && check(INVARIANTS)) {
+                Token guard = peek();
+                return new Defer(token, new Block(guard, List.of(parseInvariants())));
+            }
+            Block body = parseBlock("`defer`", ReturnOwner.FUNCTION);
+            consumeIf(SEMICOLON);
+            return new Defer(token, body);
+        } finally {
+            insideDefer = outerDefer;
         }
     }
 
-    /* ====================================
-       EXPRESSIONS (with lowest precedence)
-       ==================================== */
-
-    private Expr parseAssignment() throws Exception {
-        Expr expr = parseLogicalOr();
-
-        if (matchAny(ASSIGN, PLUS_ASSIGN, MINUS_ASSIGN, STAR_ASSIGN, SLASH_ASSIGN, MOD_ASSIGN)) {
-            Token operatorToken = advance(); // @HINT: consume the `*_ASSIGN` token and keep it
-            Expr value = parseAssignment();
-
-            if (operatorToken == null) {
-                error(
-                    new Token(EOF, '\0', tokenQueue.getLastSeenLineNumber() + 1, 1),
-                    "unrecoverable parser state encountered",
-                    new NullPointerException(
-                        "Expected <assignment-operator> token where 'nullish' value is found"
-                    )
-                );
-            }
-
-            if (expr instanceof Variable) {
-                Variable v = (Variable) expr;
-                Token variableToken = v.getIdentifier();
-                if (variableToken.getType() != IDENTIFIER) {
-                    error(
-                        variableToken,
-                        "reserved keywords cannot be used for <identifier> where '"+variableToken.getImage()+"' is found"
-                    );
-                }
-                return new Assignment(expr, operatorToken, value);
-            }
-
-            ExpressionSubTreePrinter printer = new ExpressionSubTreePrinter();
-            error(operatorToken, "Invalid assignment for target expression: '" + printer.print(expr) + "'");
-        }
-
-        return expr;
+    private Stmt parseInvariants() {
+        Token token = expect(INVARIANTS, "Expected `guard` after '->'");
+        Block body = parseBlock("`guard`", returnOwner);
+        consumeIf(SEMICOLON);
+        return new Invariants(token, body);
     }
 
-    private Expr parseLogicalOr() throws Exception {
-        Expr expr = parseLogicalAnd();
-
-        while (matchAny(LOGICAL_OR)) {
-            Token operatorToken = advance(); // @HINT: consume the `LOGICAL_OR` token and keep it 
-            Expr right = parseLogicalAnd();
-            if (operatorToken == null) {
-                error(
-                    new Token(EOF, '\0', tokenQueue.getLastSeenLineNumber() + 1, 1),
-                    "unrecoverable parser state encountered",
-                    new NullPointerException(
-                        "Expected <logical-operator> token where 'nullish' value is found"
-                    )
-                );
-            }
-            return new Binary(expr, operatorToken, right);
+    private Stmt parsePause() {
+        Token token = advance(); // @HINT: consume the `PAUSE` token and keep it
+        if (!insideDefer) {
+            error(token, "`pause` can only be used inside a `defer` block");
         }
-
-        return expr;
+        expect(LPAREN, "Expected '(' after `pause`");
+        Token name = expect(IDENTIFIER, "Expected [error-identifier] after '('");
+        consumeIf(TYPE_ERR);
+        expect(RPAREN, "Expected ')' after [error-identifier]");
+        Block body = parseBlock("`pause`", ReturnOwner.FUNCTION);
+        consumeIf(SEMICOLON);
+        return new Pause(token, name, body);
     }
 
-    private Expr parseLogicalAnd() throws Exception {
-        Expr expr = parseEquality();
+    private Block parseBlock(String ownerName, ReturnOwner owner) {
+        Token token = expect(LBRACE, "Expected '{' after " + ownerName);
 
-        while (matchAny(LOGICAL_AND)) {
-            Token operatorToken = advance(); // @HINT: consume the `LOGICAL_AND` token and keep it 
-            Expr right = parseEquality();
-            if (operatorToken == null) {
-                error(
-                    new Token(EOF, '\0', tokenQueue.getLastSeenLineNumber() + 1, 1),
-                    "unrecoverable parser state encountered",
-                    new NullPointerException(
-                        "Expected <logical-operator> token where 'nullish' value is found"
-                    )
-                );
-            }
-            expr = new Binary(expr, operatorToken, right);
+        ReturnOwner outerOwner = returnOwner;
+        boolean outerFieldAccess = fieldAccessAllowed;
+        returnOwner = owner;
+        fieldAccessAllowed = true;
+
+        try {
+            List<Stmt> statements = parseStatementsUntil(RBRACE);
+            expect(RBRACE, "Expected '}' after [" + ownerName + " body]");
+            return new Block(token, statements);
+        } finally {
+            returnOwner = outerOwner;
+            fieldAccessAllowed = outerFieldAccess;
         }
-
-        return expr;
     }
 
-    private Expr parseEquality() throws Exception {
-        Expr expr = parseRelational();
+    private List<Stmt> parseStatementsUntil(TokenType... ends) {
+        List<Stmt> statements = new ArrayList<>();
+        enterNesting();
+        int depth = nesting;
 
-        while (matchAny(EQUAL, NOT_EQUAL)) {
-            Token operatorToken = advance();
-            Expr right = parseRelational();
-            if (operatorToken == null) {
-                error(
-                    new Token(EOF, '\0', tokenQueue.getLastSeenLineNumber() + 1, 1),
-                    "unrecoverable parser state encountered",
-                    new NullPointerException(
-                        "Expected <relational-operator> token where 'nullish' value is found"
-                    )
-                );
-            }
-            expr = new Binary(expr, operatorToken, right);
-        }
-
-        return expr;
-    }
-
-    private Expr parseRelational() throws Exception {
-        Expr expr = parseBitwise();
-
-        while (matchAny(LESS, LESS_EQUAL, GREATER, GREATER_EQUAL)) {
-            Token operatorToken = advance(); // @HINT: consume any of the relational operator token(s) and keep it 
-            Expr right = parseBitwise();
-            if (operatorToken == null) {
-                error(
-                    new Token(EOF, '\0', tokenQueue.getLastSeenLineNumber() + 1, 1),
-                    "unrecoverable parser state encountered",
-                    new NullPointerException(
-                        "Expected <operator> token where 'nullish' value is found"
-                    )
-                );
-            }
-            expr = new Binary(expr, operatorToken, right);
-        }
-
-        return expr;
-    }
-
-    private Expr parseBitwise() throws Exception {
-        Expr expr = parseArithmetic();
-
-        while (matchAny(BIT_AND, BIT_OR, SHIFT_LEFT, SHIFT_RIGHT)) {
-            Token operatorToken = advance(); // @HINT: consume any of the bitwise operator token(s) and keep it
-            Expr right = parseArithmetic();
-            if (operatorToken == null) {
-                error(
-                    new Token(EOF, '\0', tokenQueue.getLastSeenLineNumber() + 1, 1),
-                    "unrecoverable parser state encountered",
-                    new NullPointerException(
-                        "Expected <bitwise-operator> token where 'nullish' value is found"
-                    )
-                );
-            }
-            expr = new Binary(expr, operatorToken, right);
-        }
-
-        return expr;
-    }
-
-    private Expr parseArithmetic() throws Exception {
-        Expr expr = parseUnary();
-
-        while (matchAny(PLUS, MINUS, STAR, SLASH, MODULO)) {
-            Token operatorToken = advance(); // @HINT: consume any of the binary arithmetic operator token(s) and keep it
-            Expr right = parseUnary();
-            if (operatorToken == null) {
-                error(
-                    new Token(EOF, '\0', tokenQueue.getLastSeenLineNumber() + 1, 1),
-                    "unrecoverable parser state encountered",
-                    new NullPointerException(
-                        "Expected <arithmetic-operator> token where 'nullish' value is found"
-                    )
-                );
-            }
-            expr = new Binary(expr, operatorToken, right);
-        }
-
-        return expr;
-    }
-
-    private Expr parseUnary() throws Exception {
-        if (isTrialStart()) {
-            CallExpr call = null;
-            Expr prefix = null;
-
-            if (matchAny(STRING, FORMATTED_STRING)) {
-                Token literalToken = advance(); // @HINT: consume the `*_STRING` token and keep it
-
-                if (literalToken == null) {
-                    error(
-                        new Token(EOF, '\0', tokenQueue.getLastSeenLineNumber() + 1, 1),
-                        "unrecoverable parser state encountered",
-                        new NullPointerException(
-                            "Expected <literal> token where 'nullish' value is found"
-                        )
-                    );
-                }
-                
-                prefix = new Literal(literalToken.getImage(), ".str");
-                
-                if (matchAny(COMMA)) {
-                    advance(); // @HINT: consume the `COMMA` token an discard it
-
-                    if (!check(CALL)) {
-                        return prefix;
-                    }
-                } else {
-                    ; /* @TODO: Figure out the state of the parser at this point and derive an invariant */
-                }
-
-                return prefix;
-            }
-
-            if (matchAny(CALL)) {
-                advance(); // @HINT: consume the `CALL` token and discard it
-                call = parseCallExpression();
-
-                if (check(ARROW)) {
-                    return parseTrialSubExpression(prefix, call);
-                }
-
-                return call;
-            }
-        }
-
-        if (matchAny(LOGICAL_NOT, PLUS, MINUS, INCREMENT, DECREMENT)) {
-            Token operatorToken = advance(); // @HINT: consume any of the unary arithmetic operator token(s) and keep it
-            Expr right = parseUnary();
-            if (operatorToken == null) {
-                error(
-                    new Token(EOF, '\0', tokenQueue.getLastSeenLineNumber() + 1, 1),
-                    "unrecoverable parser state encountered",
-                    new NullPointerException(
-                        "Expected <unary-operator> token where 'nullish' value is found"
-                    )
-                );
-            }
-            return new Unary(operatorToken, right);
-        }
-        
-        return parsePrimary();
-    }
-
-    private Expr parsePrimary() throws Exception {
-        if (matchAny(INT_LITERAL, FLOAT_LITERAL, STRING, FORMATTED_STRING, BOOLEAN, NULL)) {
-            Token literalToken = advance(); // comsume any of the literal type token(s) andd keep it
-            if (literalToken == null) {
-                error(
-                    new Token(EOF, '\0', tokenQueue.getLastSeenLineNumber() + 1, 1),
-                    "unrecoverable parser state encountered",
-                    new NullPointerException(
-                        "Expected <literal> token where 'nullish' value is found"
-                    )
-                );
-            }
-            Object value = null;
-            String format = ".any";
-
+        while (!matchAny(ends) && !isAtEnd()) {
+            Token start = peek();
             try {
-                switch (literalToken.getType()) {
-                    case INT_LITERAL:
-                        value = Integer.parseInt(literalToken.getImage());
-                        format = ".int";
-                    break;
-                    case DOUBLE_LITERAL:
-                        value = Double.parseDouble(literalToken.getImage());
-                        format = ".double";
-                    break;
-                    case FLOAT_LITERAL:
-                        value = Float.parseFloat(literalToken.getImage());
-                        format = ".float";
-                    break;
-                    case LONG_LITERAL:
-                        value = Long.parseLong(literalToken.getImage());
-                        format = ".long";
-                    case STRING:
-                    case FORMATTED_STRING:
-                        value = literalToken.getImage();
-                        format = ".str";
-                    break;
-                    case BOOLEAN:
-                        value = Boolean.parseBoolean(literalToken.getImage());
-                        format = ".bool";
-                    break;
-                    default:
-                        value = literalToken.getImage();
-                        if (value === 'null') {
-                            format = ".nil";
-                            value = null;
-                        }
-                    break;
+                statements.add(parseStatement());
+            } catch (UnexpectedEndOfInputException err) {
+                throw err;
+            } catch (ParseException err) {
+                /* @HINT: An attempt that fails must be undone, not repaired */
+                if (activeAttempts > 0) throw err;
+
+                _exceptions.add(err);
+                nesting = depth;
+                synchronizeStatement();
+
+                /**
+                 * @HINT:
+                 *
+                 * Progress guarantee: a recovery routine must never leave
+                 * the parser permanently positioned at the same token.
+                 */
+                if (peek().equals(start) && !matchAny(ends) && !isAtEnd()) {
+                    advance();
                 }
-            } catch (NumberFormatException ex) {
-                value = null;
-                format = ".nil";
             }
-
-            return new Literal(value, format);
         }
 
-        if (matchAny(IDENTIFIER)) {
-            Token identifierToken = advance(); // @HINT: consume the `IDENTIFIER` token and keep it
-            if (identifierToken == null) {
-                error(
-                    new Token(EOF, '\0', tokenQueue.getLastSeenLineNumber() + 1, 1),
-                    "unrecoverable parser state encountered",
-                    new NullPointerException("Expected <identifier> token where 'nullish' value is found")
-                );
-            }
-            return new Variable(identifierToken, "var");
+        nesting--;
+        return statements;
+    }
+
+    /* =========================
+       EXPRESSIONS (lowest precedence first)
+       ========================= */
+
+    public Expr parseExpression() {
+        enterNesting();
+        Expr expr = parseAssignment();
+        nesting--;
+        return expr;
+    }
+
+    /**
+     * assignment := fieldaccess, loadedassignmentoperator, assignment | ternary ;
+     */
+    private Expr parseAssignment() {
+        Expr expr = parseTernary();
+
+        if (matchAny(ASSIGNMENT_OPERATORS)) {
+            Token operator = advance(); // @HINT: consume the `*_ASSIGN` token and keep it
+            requireAssignable(expr, operator);
+            return new Assignment(expr, operator, parseAssignment());
+        }
+        return expr;
+    }
+
+    private void requireAssignable(Expr target, Token at) {
+        if (!(target instanceof Variable || target instanceof FieldAccess || target instanceof Index)) {
+            error(at, "Expected [variable], [field] or [array element] where '"
+                + new ExpressionSubTreePrinter().print(target) + "' is found");
+        }
+    }
+
+    /**
+     * ternary := logical_or, [ "?", assignment, cursor, ternary ] ;
+     */
+    private Expr parseTernary() {
+        Expr condition = parseLogicalOr();
+
+        if (check(QUESTION)) {
+            Token operator = advance();
+            Expr thenValue = parseBeforeColon("Expected ':' after '?' [value]");
+            expect(COLON, "Expected ':' after '?' [value]");
+            return new Ternary(condition, thenValue, parseTernary(), operator);
+        }
+        return condition;
+    }
+
+    /**
+     * Parse an expression that a ':' has to follow.
+     *
+     * @HINT: In `c ?a:b` and `case a:b` the ':' could belong to either side.
+     * Try the field access first, and backtrack when no ':' is left after it.
+     */
+    private Expr parseBeforeColon(String message) {
+        Expr value = attempt(() -> {
+            Expr longest = parseExpression();
+            setExpectationForTokenType(COLON, message);
+            return longest;
+        });
+        if (value != null) return value;
+
+        boolean outer = fieldAccessAllowed;
+        fieldAccessAllowed = false;
+        try {
+            return parseExpression();
+        } finally {
+            fieldAccessAllowed = outer;
+        }
+    }
+
+    private Expr parseLogicalOr() {
+        Expr expr = parseLogicalAnd();
+        while (check(LOGICAL_OR)) {
+            Token operator = advance();
+            expr = new Binary(expr, operator, parseLogicalAnd());
+        }
+        return expr;
+    }
+
+    private Expr parseLogicalAnd() {
+        Expr expr = parseEquality();
+        while (check(LOGICAL_AND)) {
+            Token operator = advance();
+            expr = new Binary(expr, operator, parseEquality());
+        }
+        return expr;
+    }
+
+    private Expr parseEquality() {
+        Expr expr = parseRelational();
+        while (matchAny(EQUAL, NOT_EQUAL, STRICT_EQUAL, STRICT_NOT_EQUAL)) {
+            Token operator = advance();
+            expr = new Binary(expr, operator, parseRelational());
+        }
+        return expr;
+    }
+
+    private Expr parseRelational() {
+        Expr expr = parseBitwise();
+        while (matchAny(LESS, LESS_EQUAL, GREATER, GREATER_EQUAL)) {
+            Token operator = advance();
+            expr = new Binary(expr, operator, parseBitwise());
+        }
+        return expr;
+    }
+
+    private Expr parseBitwise() {
+        Expr expr = parseAdditive();
+        while (matchAny(BIT_AND, BIT_OR, SHIFT_LEFT, SHIFT_RIGHT)) {
+            Token operator = advance();
+            expr = new Binary(expr, operator, parseAdditive());
+        }
+        return expr;
+    }
+
+    private Expr parseAdditive() {
+        Expr expr = parseMultiplicative();
+        while (matchAny(PLUS, MINUS)) {
+            Token operator = advance();
+            expr = new Binary(expr, operator, parseMultiplicative());
+        }
+        return expr;
+    }
+
+    private Expr parseMultiplicative() {
+        Expr expr = parseUnary();
+        while (matchAny(STAR, SLASH, MODULO)) {
+            Token operator = advance();
+            expr = new Binary(expr, operator, parseUnary());
+        }
+        return expr;
+    }
+
+    /**
+     * unary := ( logicalunaryoperator | minus | plus ), unary 
+     *        | ( "++" | "--" ), fieldaccess | postfix ;
+     */
+    private Expr parseUnary() {
+        if (matchAny(LOGICAL_NOT, PLUS, MINUS)) {
+            Token operator = advance();
+            enterNesting();
+            Expr right = parseUnary();
+            nesting--;
+            return new Unary(operator, right, false);
         }
 
-        if (matchAny(LPAREN)) {
-            Expr expr = parseExpression(false);
-            setExpectationForTokenType(RPAREN, "Expected token ')'");
-            advance(); // @HINT: consume the `RPAREN` token and discard it
-            
+        if (matchAny(INCREMENT, DECREMENT)) {
+            Token operator = advance();
+            Expr target = parsePostfix();
+            requireAssignable(target, operator);
+            return new Unary(operator, target, false);
+        }
+
+        Expr expr = parsePostfix();
+
+        if (matchAny(INCREMENT, DECREMENT)) {
+            Token operator = advance();
+            requireAssignable(expr, operator);
+            return new Unary(operator, expr, true);
+        }
+        return expr;
+    }
+
+    /**
+     * postfix := primary, { cursor, identifier | opencue, assignment, closecue | structliteral } ;
+     */
+    private Expr parsePostfix() {
+        Expr expr = parsePrimary();
+
+        while (true) {
+            if (isFieldAccessAhead()) {
+                advance(); // @HINT: consume the `COLON` token and discard it
+                expr = new FieldAccess(expr, advance());
+                continue;
+            }
+
+            if (check(LBRACKET)) {
+                Token bracket = advance();
+
+                if (check(IDENTIFIER) && peekSecond().getType() == ASSIGN) {
+                    expr = parseStructLiteral(expr, bracket);
+                    continue;
+                }
+
+                Expr position = parseInsideBrackets();
+                if (check(COMMA)) {
+                    /* @HINT: More than one value can only be the payload of an enum item */
+                    List<FieldInit> values = new ArrayList<>();
+                    values.add(new FieldInit(null, position));
+                    while (consumeIf(COMMA)) {
+                        values.add(new FieldInit(null, parseInsideBrackets()));
+                    }
+                    expect(RBRACKET, "Expected ']' after [values]");
+                    expr = new StructLiteral(expr, values, bracket);
+                    continue;
+                }
+                expect(RBRACKET, "Expected ']' after [position]");
+                expr = new Index(expr, position, bracket);
+                continue;
+            }
             return expr;
         }
-
-        setExpectationForLookAhead("Expected a <literal> or a <parentesized-expression>");
     }
 
+    /**
+     * @HINT: A field access has no space around its ':'. That is what tells
+     * `shape:radius` from the ':' in `case shape: radius = 1;` and `c ? a : b`.
+     */
+    private boolean isFieldAccessAhead() {
+        if (!fieldAccessAllowed || !check(COLON) || previousToken == null) return false;
 
+        Token colon = peek();
+        Token name = peekSecond();
+        int previousEnd = previousToken.getColumnNumber() + previousToken.getImage().length();
 
+        return name.getType() == IDENTIFIER
+            && previousToken.getLineNumber() == colon.getLineNumber()
+            && previousEnd == colon.getColumnNumber()
+            && name.getLineNumber() == colon.getLineNumber()
+            && name.getColumnNumber() == colon.getColumnNumber() + 1;
+    }
 
+    private Expr parseInsideBrackets() {
+        boolean outer = fieldAccessAllowed;
+        fieldAccessAllowed = true;
+        try {
+            return parseExpression();
+        } finally {
+            fieldAccessAllowed = outer;
+        }
+    }
 
-    
+    /**
+     * structliteral := opencue, identifier, assignmentoperator, assignment, 
+     *                  { comma, identifier, assignmentoperator, assignment }, closecue ;
+     */
+    private Expr parseStructLiteral(Expr typeName, Token bracket) {
+        List<FieldInit> fields = new ArrayList<>();
+        do {
+            if (check(RBRACKET)) break;
+            Token name = expect(IDENTIFIER, "Expected [field name]");
+            expect(ASSIGN, "Expected '=' after [field name]");
+            fields.add(new FieldInit(name, parseInsideBrackets()));
+        } while (consumeIf(COMMA));
 
+        expect(RBRACKET, "Expected ']' or ',' after [field value]");
+        return new StructLiteral(typeName, fields, bracket);
+    }
 
+    private Expr parsePrimary() {
+        Token next = peek();
+
+        switch (next.getType()) {
+            case INT_LITERAL, FLOAT_LITERAL, DOUBLE_LITERAL, LONG_LITERAL, STRING, BOOLEAN, NULL -> {
+                return parseLiteral(advance());
+            }
+            case FORMATTED_STRING -> {
+                return parseFormattedString(advance());
+            }
+            case CALL -> {
+                return parseTrial(null);
+            }
+            case MATCH -> {
+                return parseMatch();
+            }
+            case IDENTIFIER -> {
+                return new Variable(advance());
+            }
+            case LPAREN -> {
+                advance(); // @HINT: consume the `LPAREN` token and discard it
+                Expr expr = parseInsideBrackets();
+                expect(RPAREN, "Expected ')' after [expression]");
+                return expr;
+            }
+            case AT -> {
+                Token token = advance();
+                expect(LBRACE, "Expected '{' after '@'");
+                List<Expr> elements = new ArrayList<>();
+                while (!check(RBRACE)) {
+                    elements.add(parseInsideBrackets());
+                    if (!consumeIf(COMMA)) break;
+                }
+                expect(RBRACE, "Expected '}' or ',' after [array element]");
+                return new ArrayLiteral(token, elements);
+            }
+            case LBRACKET -> {
+                Token bracket = advance();
+                if (consumeIf(RBRACKET)) {
+                    return new ArrayLiteral(bracket, List.of());
+                }
+                if (!check(IDENTIFIER) || peekSecond().getType() != ASSIGN) {
+                    error(bracket, "Expected [field name] and '=' after '['; an array is written as `@{...}`");
+                }
+                return parseStructLiteral(null, bracket);
+            }
+            default -> {
+                setExpectationForLookAhead("Expected [expression]");
+                return null;
+            }
+        }
+    }
+
+    private Expr parseLiteral(Token token) {
+        String image = token.getImage();
+
+        return switch (token.getType()) {
+            case STRING -> new Literal(token, image, ".str");
+            case BOOLEAN -> new Literal(token, Boolean.parseBoolean(image), ".bool");
+            case NULL -> new Literal(token, null, ".nil");
+            case FLOAT_LITERAL, DOUBLE_LITERAL -> new Literal(token, Double.parseDouble(image), ".double");
+            default -> {
+                long value = toWholeNumber(token);
+                boolean fits = value >= Integer.MIN_VALUE && value <= Integer.MAX_VALUE;
+                yield new Literal(token, value, fits ? ".int" : ".long");
+            }
+        };
+    }
+
+    private long toWholeNumber(Token token) {
+        try {
+            return Long.decode(token.getImage().startsWith("0x") || token.getImage().startsWith("0X")
+                ? token.getImage()
+                : token.getImage().replaceFirst("^0+(?=.)", ""));
+        } catch (NumberFormatException ex) {
+            throw fail(token, "The number " + token.getImage() + " is too large");
+        }
+    }
+
+    /**
+     * Split a formatted string into its text and its embedded expressions.
+     */
+    private Expr parseFormattedString(Token token) {
+        String raw = token.getImage();
+        List<Expr> parts = new ArrayList<>();
+        StringBuilder text = new StringBuilder();
+
+        for (int index = 0; index < raw.length(); index++) {
+            char c = raw.charAt(index);
+
+            if (c == '\\' && index + 1 < raw.length()) {
+                text.append(c).append(raw.charAt(++index));
+                continue;
+            }
+            if (c != '{') {
+                text.append(c);
+                continue;
+            }
+
+            int end = findClosingBrace(raw, index + 1);
+            if (end < 0) error(token, "Expected '}' to close '{' in formatted string");
+            addText(token, text, parts);
+            parts.add(parseEmbedded(token, raw.substring(index + 1, end), index + 1));
+            index = end;
+        }
+        addText(token, text, parts);
+        return new FormattedString(token, parts);
+    }
+
+    private int findClosingBrace(String raw, int from) {
+        int depth = 1;
+        for (int index = from; index < raw.length(); index++) {
+            char c = raw.charAt(index);
+            if (c == '{') depth++;
+            if (c == '}' && --depth == 0) return index;
+        }
+        return -1;
+    }
+
+    private void addText(Token token, StringBuilder text, List<Expr> parts) {
+        if (text.length() == 0) return;
+        try {
+            parts.add(new Literal(token, Tokenizer.unescape(text.toString()), ".str"));
+        } catch (IllegalArgumentException ex) {
+            error(token, ex.getMessage());
+        }
+        text.setLength(0);
+    }
+
+    private Expr parseEmbedded(Token token, String source, int offset) {
+        LexemeQueue queue = new LexemeQueue(source.length() + 2);
+        try {
+            /* @INFO: `f` and the quote come before the text, hence the 2 */
+            new Tokenizer(source, queue, token.getLineNumber(), token.getColumnNumber() + 2 + offset).FATAL_tokenize();
+        } catch (LexisException ex) {
+            error(token, "Invalid expression in formatted string: '" + source + "'");
+        }
+
+        Parser inner = new Parser(queue);
+        Expr expr = inner.parseExpression();
+        if (!inner.isAtEnd()) {
+            inner.setExpectationForLookAhead("Expected '}' after [expression] in formatted string");
+        }
+        return expr;
+    }
+
+    /* =========================
+       COMPOUND EXPRESSIONS
+       ========================= */
+
+    /**
+     * callexpression := call, cursor, fieldaccess, [ joiner, ( identifier | new ) ],
+     *                   openbracket, [ assignment, { comma, assignment } ], closebracket ;
+     */
+    private Call parseCallExpression() {
+        expect(CALL, "Expected `call`");
+        expect(COLON, "Expected ':' after `call`");
+        setExpectationForTokenType(IDENTIFIER, "Expected [function name]");
+
+        Token name = advance();
+        Expr callee = null;
+
+        if (matchAny(COLON, LBRACKET, JOINER)) {
+            callee = new Variable(name);
+            while (!check(JOINER)) {
+                if (isFieldAccessAhead()) {
+                    advance();
+                    callee = new FieldAccess(callee, advance());
+                } else if (check(LBRACKET)) {
+                    Token bracket = advance();
+                    Expr position = parseInsideBrackets();
+                    expect(RBRACKET, "Expected ']' after [position]");
+                    callee = new Index(callee, position, bracket);
+                } else {
+                    setExpectationForLookAhead("Expected '::' before [function name]");
+                }
+            }
+            advance(); // @HINT: consume the `JOINER` token and discard it
+            if (!matchAny(IDENTIFIER, NEW)) {
+                setExpectationForLookAhead("Expected [function name] or `new` after '::'");
+            }
+            name = advance();
+        }
+
+        expect(LPAREN, "Expected '(' after [function name]");
+        List<Expr> args = new ArrayList<>();
+        if (!check(RPAREN)) {
+            do {
+                args.add(parseInsideBrackets());
+            } while (consumeIf(COMMA));
+        }
+        Token paren = expect(RPAREN, "Expected ')' or ',' after [function argument]");
+
+        return new Call(name, callee, paren, args);
+    }
+
+    /**
+     * trialexpression := callexpression, [ link, oeject, identifier, [ link, hook, limitedscopeblock ] ] ;
+     */
+    private Expr parseTrial(Expr prefix) {
+        Call call = parseCallExpression();
+
+        if (!check(ARROW)) {
+            if (prefix != null) {
+                error(prefix.getAnchor(), "Expected `-> eject_on` after a call with a message in front of it");
+            }
+            return call;
+        }
+
+        Token arrow = advance(); // @HINT: consume the `ARROW` token and keep it
+        expect(EJECT_ON, "Expected `eject_on` after '->'");
+        Variable error = new Variable(expect(IDENTIFIER, "Expected [error-identifier] after `eject_on`"));
+
+        Block useBlock = null;
+        if (consumeIf(ARROW)) {
+            expect(USE, "Expected `use` after '->'");
+            useBlock = parseBlock("`use`", ReturnOwner.USE_BLOCK);
+        }
+
+        /* @HINT: One `eject_on` and one `use` per call; anything after that is a mistake */
+        if (check(ARROW)) {
+            setExpectationForLookAhead("Expected the end of the call after " + (useBlock == null ? "`eject_on`" : "`use`"));
+        }
+        return new Trial(prefix, call, error, useBlock, arrow);
+    }
+
+    /**
+     * matchexpression := match, openbracket, identifier, typename, [ of, identifier ], closebracket, 
+     *                    openbrace, matchitem, { comma, matchitem }, closebrace ;
+     */
+    private Expr parseMatch() {
+        Token token = advance(); // @HINT: consume the `MATCH` token and keep it
+        expect(LPAREN, "Expected '(' after `match`");
+        Variable subject = new Variable(expect(IDENTIFIER, "Expected [variable] after '('"));
+        TypeRef type = parseType();
+        Token variant = consumeIf(TERK) ? expect(IDENTIFIER, "Expected [enum item name] after `of`") : null;
+        expect(RPAREN, "Expected ')' after [type]");
+        expect(LBRACE, "Expected '{' after ')'");
+
+        List<MatchArm> arms = new ArrayList<>();
+        do {
+            if (check(RBRACE)) break;
+            arms.add(parseMatchArm());
+        } while (consumeIf(COMMA));
+
+        expect(RBRACE, "Expected '}' or ',' after [match item]");
+        return new Match(token, subject, type, variant, arms);
+    }
+
+    private MatchArm parseMatchArm() {
+        Token first = peek();
+        TypeRef type = null;
+        Token variant = null;
+        Expr literal = null;
+        boolean catchAll = false;
+
+        if (matchAny(TYPE_NAMES)) {
+            type = parseType();
+            if (consumeIf(TERK)) {
+                variant = expect(IDENTIFIER, "Expected [enum item name] after `of`");
+            }
+        } else if (check(IDENTIFIER) && first.getImage().equals("_")) {
+            advance();
+            catchAll = true;
+        } else {
+            literal = parseUnary();
+        }
+        expect(DIRECTED, "Expected '=>' after [match pattern]");
+
+        if (!check(LBRACE)) {
+            return new MatchArm(first, type, variant, literal, catchAll, parseInsideBrackets(), null);
+        }
+
+        /* @HINT: `{ x * 2 }` is a value while `{ x = 2; }` is a block; only the end tells them apart */
+        Expr value = isStatementStart(peekSecond().getType()) && peekSecond().getType() != MATCH ? null : attempt(() -> {
+            advance();
+            Expr inner = parseInsideBrackets();
+            expect(RBRACE, "Expected '}'");
+            return inner;
+        });
+        if (value != null) {
+            return new MatchArm(first, type, variant, literal, catchAll, value, null);
+        }
+        return new MatchArm(first, type, variant, literal, catchAll, null, parseBlock("`match`", ReturnOwner.MATCH_ARM));
+    }
+
+    /* =========================
+       ERROR RECOVERY
+       ========================= */
+
+    private boolean isStatementStart(TokenType type) {
+        return switch (type) {
+            case VAR, CONST, STATIC, DEF, IF, FOR, WHILE, DO, SWITCH, MATCH, RETURN, BREAK, CONTINUE,
+                DEFER, INVARIANTS, PAUSE, PANIC_ON, SYNC, RELEASE, YIELD, STRUCT, ENUM, TRAIT -> true;
+            default -> false;
+        };
+    }
+
+    /**
+     * Skip to where the next statement can start: after a ';', or in
+     * front of a '}', a `case` label, `end` or a statement keyword.
+     */
+    private void synchronizeStatement() {
+        int braces = 0;
+
+        while (!isAtEnd()) {
+            TokenType type = peek().getType();
+
+            if (braces == 0) {
+                if (type == SEMICOLON) {
+                    advance();
+                    return;
+                }
+                if (type == RBRACE || type == CASE || type == DEFAULT || type == END || isStatementStart(type)) {
+                    return;
+                }
+            }
+
+            /* @HINT: Skip whole blocks, so that their '}' does not end the enclosing one */
+            if (type == LBRACE) braces++;
+            if (type == RBRACE) braces--;
+            advance();
+        }
+    }
+
+    /**
+     * Skip to the next token that can only start a top-level construct.
+     */
+    private void synchronizeProgram() {
+        int braces = 0;
+        boolean moved = false;
+
+        while (!isAtEnd()) {
+            TokenType type = peek().getType();
+            if (moved && braces <= 0) {
+                switch (type) {
+                    case MODULE, REQUIRE, DEF, BEGIN, EXPORT, STRUCT, ENUM, TRAIT, IMPLEMENTATION -> {
+                        return;
+                    }
+                    default -> { }
+                }
+            }
+            if (type == LBRACE) braces++;
+            if (type == RBRACE) braces--;
+            advance();
+            moved = true;
+        }
+    }
 
     /* =========================
        PARSER HELPERS
        ========================= */
 
     /**
-     * 
+     * Try a production. When it fails, push every token that it consumed
+     * back into the queue and return null.
+     */
+    private <T> T attempt(Supplier<T> production) {
+        int start = consumedTokens.size();
+        Token outerPrevious = previousToken;
+        int outerNesting = nesting;
+        activeAttempts++;
+
+        try {
+            T result = production.get();
+            return result;
+        } catch (ParseException err) {
+            while (consumedTokens.size() > start) {
+                backtrackOnToken(consumedTokens.removeLast());
+            }
+            previousToken = outerPrevious;
+            nesting = outerNesting;
+            return null;
+        } finally {
+            activeAttempts--;
+            if (activeAttempts == 0) consumedTokens.clear();
+        }
+    }
+
+    /**
+     * Check for any of the token types at a choice point or a follow point.
      */
     private boolean matchAny(TokenType... types) {
-        for (TokenType t : types) {
-            if (check(t)) {
-                return true;
-            }
+        TokenType next = peek().getType();
+        for (TokenType type : types) {
+            if (next == type) return true;
         }
         return false;
     }
 
-    /**
-     * 
-     */
     private boolean check(TokenType type) {
-        try {
-            return !tokenQueue.isAtEnd() && peek().getType() == type;
-        } catch (InterruptedException ex) {
-            // @INFO: Restore interrupted status
-            Thread.currentThread().interrupt(); 
-            return false;
-        }
+        return peek().getType() == type;
+    }
+
+    private boolean isAtEnd() {
+        return check(EOF);
+    }
+
+    private boolean consumeIf(TokenType type) {
+        if (!check(type)) return false;
+        advance();
+        return true;
+    }
+
+    /**
+     * Validate the grammar: consume the next token when it has the expected
+     * type, and fail otherwise.
+     */
+    private Token expect(TokenType type, String message) {
+        setExpectationForTokenType(type, message);
+        return advance();
     }
 
     /**
      * Consume a token from the token queue
+     *
+     * @throws UnexpectedEndOfInputException
      */
     private Token advance() {
-        try {
-            Token nextToken = tokenQueue.pullNextToken(true);
-            int MAX_WAIT_CYCLE = 2;
-            int CURR_WAIT_CYCLE = 0;
-
-            while (nextToken == null || tokenQueue.isAtCapacity()) {
-                Thread.sleep(100);
-                if (CURR_WAIT_CYCLE >= MAX_WAIT_CYCLE) {
-                    NoticeConsoleLogger.logMessage(
-                        "PARSER",
-                        "advance(...) queue seems to be empty or tokenizer has halted"
-                    );
-                    break;
-                }
-                nextToken = tokenQueue.pullNextToken();
-                CURR_WAIT_CYCLE++;
-            }
-
-            return nextToken;
-        } catch (InterruptedException ex) {
-            /* 
-                @INFO:
-                
-                Restore the interrupted status so the thread pool / runtime 
-                knows this thread was told to shut down.
-            */
-            Thread.currentThread().interrupt();
-        } finally {
-            return null; /* @SMELL: Ignore!! */
+        Token token = peek();
+        if (token.getType() == EOF) {
+            throw new UnexpectedEndOfInputException("Unexpected end of the source file", token);
         }
+
+        try {
+            tokenQueue.pullNextToken(true);
+        } catch (InterruptedException ex) {
+            throw interrupted();
+        }
+
+        if (activeAttempts > 0) consumedTokens.addLast(token);
+        previousToken = token;
+        return token;
     }
 
     /**
      * Backtrack on a single token.
      * Push the token back into the token queue.
      */
-    private void backtrackOnToken (Token token) {
-        if (token != null) {
-            tokenQueue.pushBackToken(token);
-        }
+    private void backtrackOnToken(Token token) {
+        tokenQueue.pushBackToken(token);
     }
 
     /**
      * Lookahead and peek the next token still in the token queue.
      */
     private Token peek() {
+        return lookAhead(1);
+    }
+
+    private Token peekSecond() {
+        return lookAhead(2);
+    }
+
+    private Token lookAhead(int distance) {
         try {
-            if (!tokenQueue.isAtEnd()) {
-                return tokenQueue.peekLookAheadToken();
-            }
+            return tokenQueue.peekLookAheadToken(distance);
         } catch (InterruptedException ex) {
-            /* 
-                @INFO:
-                
-                Restore the interrupted status so the thread pool / runtime 
-                knows this thread was told to shut down.
-            */
-            Thread.currentThread().interrupt();
-        } finally {
-          return new Token(EOF, String.valueOf('\0'), tokenQueue.getLastSeenLineNumber() + 1, 1);
+            throw interrupted();
         }
     }
 
-    /**
-     * Check if a trail compound expression is up ahead in the stream of tokens
-     */
-    private boolean isTrialStart() {
-        return check(STRING) || check(FORMATTED_STRING) || check(CALL);
+    private RuntimeException interrupted() {
+        /* @INFO: Restore the interrupted status so the runtime knows this thread was told to shut down */
+        Thread.currentThread().interrupt();
+        return new IllegalStateException("parser was interrupted while waiting for a token");
+    }
+
+    private void enterNesting() {
+        if (++nesting > MAX_NESTING) {
+            error(peek(), "The code is nested too deeply");
+        }
     }
 
     /**
      * Enforce grammar rules where a lookahead token-type match fails.
      */
-    private void setExpectationForLookAhead(String messageInfix) throws Exception {
-        Token nextToken = peek();
-        error(nextToken, messageInfix + " where '"+nextToken.getImage()+"' is found");
+    private void setExpectationForLookAhead(String messageInfix) {
+        Token next = peek();
+        if (next.getType() == EOF) {
+            throw new UnexpectedEndOfInputException(messageInfix + " where the file ends", next);
+        }
+        error(next, messageInfix + " where '" + next.getImage() + "' is found");
     }
 
     /**
      * Enforce grammar rules where an expected token-type check fails.
      */
-    private void setExpectationForTokenType(TokenType type, String messageInfix) throws Exception {
+    private void setExpectationForTokenType(TokenType type, String messageInfix) {
         if (!check(type)) {
             setExpectationForLookAhead(messageInfix);
         }
     }
 
-    /**
-     * Report syntax errors using the token at the point of offending sequence
-     */
-    private void error(Token token, String messageSuffix) throws Exception {
-        String messagePrefix = "[line: " + token.getLineNumber() + ", column: " + token.getColumnNumber() + "]; ";
-
-        if (tokenQueue.hasMoreTokens() && tokenQueue.isEOFToken(token)) {
-            UnexpectedEndOfInputException eofEx = throw new UnexpectedEndOfInputException(
-                "parser token queue not exhausted yet EOF token encountered"
-            );
-            throw new Exception(
-                messagePrefix + messageSuffix,
-                eofEx
-            );
-        }
-
-        throw new Exception(
-            messagePrefix + messageSuffix
-        );
+    private void error(Token token, String message) {
+        throw fail(token, message);
     }
 
-    /**
-     * Report null reference and runtime issues
-     */
-    private void error(Token token, String messageSuffix, RuntimeException ex) throws Exception {
-        String messagePrefix = "[line: " + token.getLineNumber() + ", column: " + token.getColumnNumber() + "]; ";
-
-        if (tokenQueue.hasMoreTokens() && tokenQueue.isEOFToken(token)) {
-            UnexpectedEndOfInputException eofEx = new UnexpectedEndOfInputException(
-                "parser token queue not exhausted yet EOF token encountered",
-                ex
-            );
-            throw new Exception(
-                messagePrefix + messageSuffix,
-                eofEx
-            );
-        }
-
-        throw new Exception(
-            messagePrefix + messageSuffix,
-            ex
-        );
+    private ParseException fail(Token token, String message) {
+        return new ParseException(message, token);
     }
 }

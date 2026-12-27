@@ -1,0 +1,9 @@
+# mode: dev
+# expect: only functions can be marked with `<%IO>`
+require: "sys.module/io";
+require: "sys.module/str";
+require: "errors.module";
+def: <%IO> MAX 200;
+begin: (void) void
+
+end;

@@ -1,0 +1,9 @@
+# mode: prod
+# expect: `f` has no `guard` block
+require: "sys.module/io";
+require: "sys.module/str";
+require: "errors.module";
+def: f(a .int) .int { retn a; };
+begin: (void) void
+  call: f(1);
+end;

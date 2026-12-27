@@ -1,0 +1,8 @@
+# mode: dev
+# expect: which cannot be null
+require: "sys.module/io";
+require: "sys.module/str";
+require: "errors.module";
+begin: (void) void
+  var s .str = null;
+end;

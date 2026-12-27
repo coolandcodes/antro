@@ -1,0 +1,19 @@
+3
+3.5
+a2
+int 42
+text hi
+on
+point 1,2
+nothing
+doubles
+something else
+something else
+@{1, two, null, 3.5, x, @{1, 2}}
+int str nil double str arr 
+21
+true
+true
+false
+true
+exit 3

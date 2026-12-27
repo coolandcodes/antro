@@ -1,0 +1,8 @@
+# mode: dev
+# expect: it is called `UNSAFE_readFile` or `FATAL_readFile`
+require: "sys.module/io";
+require: "sys.module/str";
+require: "errors.module";
+begin: (void) void
+  call: print(call: readFile("x"));
+end;

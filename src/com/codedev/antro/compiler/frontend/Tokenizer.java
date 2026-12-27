@@ -1,8 +1,8 @@
 package com.codedev.antro.compiler.frontend;
 
-import java.io.StringReader;
 import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.StringReader;
 
 import java.util.Map;
 
@@ -10,8 +10,7 @@ import com.codedev.antro.compiler.frontend.lexer.Token;
 import com.codedev.antro.compiler.frontend.lexer.TokenType;
 import com.codedev.antro.compiler.frontend.lexer.LexemeQueue;
 
-import com.codedev.antro.compiler.frontend.helpers.NoticeConsoleLogger;
-import com.codedev.antro.compiler.frontend.contracts.concerns.LexisException;
+import com.codedev.antro.compiler.frontend.ast.contracts.concerns.LexisException;
 
 /*
  * Antro Compiler Project
@@ -23,22 +22,26 @@ import com.codedev.antro.compiler.frontend.contracts.concerns.LexisException;
 /**
  * The core logic for turning file/string bytes or contents of buffered reader
  * into a series of tokens.
+ *
+ * @NOTE: Every token carries the line and column of its FIRST character. The
+ * parser relies on this to tell `a:b` (field access) from `case a: b` (label).
  */
 public class Tokenizer {
 
-    private final BufferedReader reader; /* @TODO: Modify this to use `NameBufferedReader` instead in the future */
-    private final boolean multiCharScanActive;
+    private static final char END = '\0';
 
-    private StringBuilder multiCharScanBuffer = new StringBuilder();
-    private String buffer = "";
-    private int bufferPos = 0;
-
-    private int line = 1;
-    private int column = 0;
-
-
-
+    private final BufferedReader reader; /* @TODO: Modify this to use `NamedBufferedReader` instead in the future */
     private final LexemeQueue tokenQueue;
+
+    private String source = "";
+    private int position = 0;
+
+    private int line;
+    private int column;
+
+    // @INFO: Where the token being scanned right now started
+    private int startLine;
+    private int startColumn;
 
 
     /* ============================
@@ -62,7 +65,6 @@ public class Tokenizer {
         Map.entry("switch", TokenType.SWITCH),
         Map.entry("case", TokenType.CASE),
         Map.entry("default", TokenType.DEFAULT),
-        Map.entry("main", TokenType.MAIN),
         Map.entry("void", TokenType.VOID),
         Map.entry("true", TokenType.BOOLEAN),
         Map.entry("false", TokenType.BOOLEAN),
@@ -88,28 +90,58 @@ public class Tokenizer {
         Map.entry("in", TokenType.SINK),
         Map.entry("abstract", TokenType.QUALIFIER),
         Map.entry("package", TokenType.MODULE),
-        Map.entry("yield", TokenType.YIELD),
+        Map.entry("yield_if_needed", TokenType.YIELD),
         Map.entry("synchronize_on", TokenType.SYNC),
         Map.entry("release_on", TokenType.RELEASE),
         Map.entry("enum", TokenType.ENUM),
         Map.entry("match", TokenType.MATCH),
-        Map.entry("const", TokenType.CONST),
-        Map.entry("self&", TokenType.SELF)
+        Map.entry("const", TokenType.CONST)
     );
 
+    private static final Map<String, TokenType> BUILT_IN_TYPES = Map.ofEntries(
+        Map.entry(".int", TokenType.TYPE_INT),
+        Map.entry(".uint8", TokenType.TYPE_UINT),
+        Map.entry(".uint16", TokenType.TYPE_UINT),
+        Map.entry(".uint32", TokenType.TYPE_UINT),
+        Map.entry(".uint64", TokenType.TYPE_UINT),
+        Map.entry(".float", TokenType.TYPE_FLT),
+        Map.entry(".double", TokenType.TYPE_DBL),
+        Map.entry(".long", TokenType.TYPE_LONG),
+        Map.entry(".ulong", TokenType.TYPE_ULONG),
+        Map.entry(".char", TokenType.TYPE_CHAR),
+        Map.entry(".byte", TokenType.TYPE_BYTE),
+        Map.entry(".str", TokenType.TYPE_STR),
+        Map.entry(".bool", TokenType.TYPE_BOOL),
+        Map.entry(".arr", TokenType.TYPE_ARR),
+        Map.entry(".nil", TokenType.TYPE_NIL),
+        Map.entry(".any", TokenType.TYPE_ANY),
+        Map.entry(".anyarray", TokenType.TYPE_ANYARRAY),
+        Map.entry(".anynumber", TokenType.TYPE_ANYNUMBER),
+        Map.entry(".anypointer", TokenType.TYPE_ANYPOINTER),
+        Map.entry(".anystruct", TokenType.TYPE_ANYSTRUCT),
+        Map.entry(".Err", TokenType.TYPE_ERR),
+        Map.entry(".File", TokenType.TYPE_FILE)
+    );
 
     /**
      * Constructs a new `Tokenizer` instance from a string
      *
      * @param source
      * @param tokenQueue
-     *
-     * @throws IOException
      */
-    public Tokenizer(String source, LexemeQueue tokenQueue) throws IOException {
-        this.reader = new BufferedReader(new StringReader(source), 2000); /* @FIXME: Modify this to use `NameBufferedReader` instead in the future */
-        this.tokenQueue = tokenQueue;
-        this.multiCharScanActive = false;
+    public Tokenizer(String source, LexemeQueue tokenQueue) {
+        this(source, tokenQueue, 1, 1);
+    }
+
+    /**
+     * Constructs a new `Tokenizer` instance for a fragment of a larger source
+     * (e.g. the `{...}` part of a formatted string), so that its tokens report 
+     * their position in the original file.
+     */
+    public Tokenizer(String source, LexemeQueue tokenQueue, int line, int column) {
+        this(new BufferedReader(new StringReader(source)), tokenQueue);
+        this.line = line;
+        this.column = column;
     }
 
     /**
@@ -119,12 +151,12 @@ public class Tokenizer {
      * @param tokenQueue
      */
     public Tokenizer(BufferedReader reader, LexemeQueue tokenQueue) {
-        this.reader = reader; /* @TODO: Modify this to use `NameBufferedReader` instead in the future */
+        this.reader = reader;
         this.tokenQueue = tokenQueue;
-        this.multiCharScanActive = false;
+        this.line = 1;
+        this.column = 1;
     }
 
-    
 
     /* ============================
        Public APIs
@@ -155,13 +187,12 @@ public class Tokenizer {
             said unchecked exception and then inspecting it.
         */
         try {
-            return UNSAFE_tokenize();
+            UNSAFE_tokenize();
         } catch (Exception err) {
-            LexisException lexisException = new LexisException(
-                "lexical scan of source failed", 
+            throw new LexisException(
+                "lexical scan of source failed; " + err.getMessage(), 
                 err
             );
-            throw lexisException;
         }
     }
 
@@ -171,7 +202,6 @@ public class Tokenizer {
      * @throws Exception
      */
     public final void UNSAFE_tokenize () throws Exception {
-        // @FIXME: `Throwable primaryException = null;` uncomment later for #TODO below
         /**!
             @INFO:
 
@@ -179,7 +209,7 @@ public class Tokenizer {
             that this method throws a checked exception and
             will never throw an unchecked exception.
 
-            The use of 'USAFE_' is a custom convention and is
+            The use of 'UNSAFE_' is a custom convention and is
             standardized throughout this compiler project.
 
             This API makes a judgement that the API consumer
@@ -187,78 +217,73 @@ public class Tokenizer {
             therefore will catch and then wrap or inspect the 
             exception and/or other exceptions chained to it.
         */
-        try {
-            while (true) {
-                char c = peek();
-                if (isAtEnd(c)) {
-                    if (multiCharScanActive) {
-                        NoticeConsoleLogger.logMessage(
-                            "TOKENIZER",
-                            "token image truncated prematurely"
-                        );
-                        error("lexer `Token` image truncated prematurely");
-                    }
-                    break;
-                }
+        Exception primaryException = null;
 
+        try {
+            source = readAll();
+
+            while (!isAtEnd()) {
                 if (Thread.currentThread().isInterrupted()) {
-                    NoticeConsoleLogger.logMessage(
-                        "TOKENIZER",
-                        "lexer shutting down prematurely upon interrupt"
-                    );
                     error("lexer shutting down; reason: queue may be stuck or parser has been halted by an error");
                 }
-
-                scanNextBytes(advance());
+                scanNextToken();
             }
-            return;
-
-            /* @TODO: 
-            
-               Add catch blocks on both outer and inner `try` (in `finally` block below) 
-               so exceptions are not lost: use `primaryException.addSuppressed(Throwable t);` 
-            */
+        } catch (Exception ex) {
+            primaryException = ex;
+            throw ex;
         } finally {
-
+            /* @HINT: Whether or not an error is thrown; the parser needs an `EOF` token to halt */
             try {
-                /* @HINT: Whether or not an error is thrown; emit an `EOF` token */
-                /* @INFO: This is also used to halt the parser */
-                emit(
-                    new Token(TokenType.EOF, String.valueOf('\0'), line, column)
-                );
-            } finally {
-                /* @HINT: Manual cleanup as Java doesn't support destructors */
-                this.reader = null;
-                this.tokenQueue = null;
-                this.multiCharScanBuffer = null;
-                this.multiCharScanActive = false;
-
-                this.buffer = null;
-                this.bufferPos = 0;
-                this.line = 1;
-                this.column = 0;
+                tokenQueue.pushNextToken(new Token(TokenType.EOF, String.valueOf(END), line, column));
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+                if (primaryException != null) {
+                    primaryException.addSuppressed(ex);
+                }
             }
         }
     }
 
     /**
-     * Collect 4 digits that make a Unicode sequence.
+     * Turn the escape sequences in the raw text of a string into 
+     * the characters they stand for.
      *
-     * @throws Exception
-     * @returns char
+     * @throws IllegalArgumentException
      */
-    private char readUnicodeEscape() throws Exception {
-        int value = 0;
-    
-        for (int charCount = 0; charCount < 4; charCount++) {
-            char c = advance();
-            if (!isHexDigit(c)) {
-                error("Invalid Unicode escape sequence");
+    public static String unescape (String raw) {
+        StringBuilder text = new StringBuilder(raw.length());
+
+        for (int index = 0; index < raw.length(); index++) {
+            char c = raw.charAt(index);
+            if (c != '\\' || index + 1 >= raw.length()) {
+                text.append(c);
+                continue;
             }
-            value = (value << 4) + Character.digit(c, 16);
+
+            char escaped = raw.charAt(++index);
+            switch (escaped) {
+                case 'n' -> text.append('\n');
+                case 't' -> text.append('\t');
+                case 'r' -> text.append('\r');
+                case 'b' -> text.append('\b');
+                case 'f' -> text.append('\f');
+                case '0' -> text.append('\0');
+                case '\\', '"', '\'', '{', '}' -> text.append(escaped);
+                case 'u' -> {
+                    if (index + 4 >= raw.length()) {
+                        throw new IllegalArgumentException("Invalid Unicode escape sequence");
+                    }
+                    try {
+                        text.append((char) Integer.parseInt(raw.substring(index + 1, index + 5), 16));
+                    } catch (NumberFormatException ex) {
+                        throw new IllegalArgumentException("Invalid Unicode escape sequence");
+                    }
+                    index += 4;
+                }
+                default -> throw new IllegalArgumentException("Unknown escape sequence: '\\" + escaped + "'");
+            }
         }
-    
-        return (char) value;
+        return text.toString();
     }
 
 
@@ -266,460 +291,124 @@ public class Tokenizer {
        Core scanning
     ============================ */
 
+    private String readAll() throws IOException {
+        StringBuilder text = new StringBuilder();
+        char[] chunk = new char[4096];
+        int count;
+        while ((count = reader.read(chunk)) != -1) {
+            text.append(chunk, 0, count);
+        }
+        return text.toString();
+    }
+
     /**
-     * Scan the next byte (as a UTF-8 character) from the
-     * input stream.
-     * 
-     * @param c
+     * Scan the next token (or skip the next whitespace/comment) 
+     * from the source text.
      *
      * @throws Exception
      */
-    private void scanNextByte(char c) throws Exception {
+    private void scanNextToken() throws Exception {
+        startLine = line;
+        startColumn = column;
 
-        int startColumn = column;
+        char c = advance();
 
-        /* @HINT: Scan for whitespace */
-        if (isWhitespace(c)) {
-            if (multiCharScanActive) {
-                multiCharScanActive = false;
-            }
+        if (isWhitespace(c)) return;
+
+        /* @HINT: Scan for comments: `#` runs to the end of the line, `/*` to its closing pair */
+        if (c == '#') {
+            while (!isAtEnd() && peek() != '\n') advance();
             return;
         }
 
-        /* @HINT: Scan for comments */
-        if (isCommentStart(c)) {
-            advance();
-            if (multiCharScanActive) {
-                multiCharScanActive = false;
-            }
-
-            boolean commentTerminated = false;
-            long maxCommentLength = 890L;
-            
-            while (!isAtEnd(peek()) && !commentTerminated) {
-                if (isCommentEnd(c, peek())) {
-                    advance();
-                    commentTerminated = true;
-                }
-
-                if (maxCommentLength == 0) {
-                    break;
-                }
-                
+        if (c == '/' && match('*')) {
+            while (!(peek() == '*' && peek(1) == '/')) {
+                if (isAtEnd()) errorAtStart("Unterminated comment found at EOF");
                 advance();
-                --maxCommentLength;
             }
-
-            if (!commentTerminated && c == '/') {
-                NoticeConsoleLogger.logMessage(
-                    "TOKENIZER",
-                    "unterminated comment found at the end of source on line: " + line
-                );
-                error(
-                    isAtEnd(peek())
-                        ? "Unterminated comment found at EOF"
-                        : "Unterminated comment found"
-                );
-            }
+            advance();
+            advance();
             return;
         }
 
         /* @HINT: Scan for string literal */
         if (c == '"' || c == '\'') {
-            readString(c, false, startColumn);
+            readString(c, false);
             return;
         }
 
         /* @HINT: Scan for formatted string literal */
         if (c == 'f' && (peek() == '"' || peek() == '\'')) {
-            char quote = advance();
-            readString(quote, true, startColumn);
+            readString(advance(), true);
             return;
         }
 
-        /* @HINT: Scan for number literals */
-        if (isDigit(c) || (c == '-' && isDigit(peek()))) {
-            readNumber(c, startColumn);
+        /**
+         * @NOTE: A leading `-` is never part of a number. It used to be, which
+         * turned `x -1` into two values with no operator between them.
+         */
+        if (isDigit(c) || (c == '.' && isDigit(peek()))) {
+            readNumber(c);
             return;
         }
 
         /* @HINT: Scan for identifiers / keywords */
         if (isIdentifierStart(c)) {
-            readIdentifier(c, startColumn);
+            readIdentifier();
             return;
         }
 
-        /* @HINT: Scan for operators, punctuations and other vocabulary */
+        /* @HINT: Scan for type annotations (e.g. `.int`, `.uint8`, `.ShipState`) */
+        if (c == '.' && isIdentifierStart(peek())) {
+            readType();
+            return;
+        }
+
+        /* @HINT: Scan for operators, punctuations and other vocabulary; the longest match wins */
         switch (c) {
-            case '+': {
-                if (!peekWhitespace()) {
-                    /*
-                        @HINT: 
-                        
-                        Assume multiple character token if there is 
-                        no whitespace character until it becomes
-                        clear no additional characters can be matched
-                    */
-                    multiCharScanActive = true;
-                    multiCharScanBuffer.append(c);
-                }
-
-                if (match('+')) {
-                    emit(simple(c, TokenType.INCREMENT));
-                } else if (match('=')) {
-                    emit(simple(c, TokenType.PLUS_ASSIGN));
-                } else {
-                    multiCharScanActive = false;
-                    emit(simple(c, TokenType.PLUS));
-                }
-                break;
-            }
-            case '-': {
-                if (!peekWhitespace()) {
-                    /*
-                        @HINT: 
-                        
-                        Assume multiple character token if there is 
-                        no whitespace character until it becomes
-                        clear no additional characters can be matched
-                    */
-                    multiCharScanActive = true;
-                    multiCharScanBuffer.append(c);
-                }
-                
+            case '+' -> emit(match('+') ? TokenType.INCREMENT : match('=') ? TokenType.PLUS_ASSIGN : TokenType.PLUS);
+            case '-' -> {
                 if (match('>')) {
-                    if (match('>')) {
-                        emit(simple(c, TokenType.DOUBLE_ARROW));
-                    } else {
-                        emit(simple(c, TokenType.ARROW));
-                    }
-                } else if (match('-')) {
-                    emit(simple(c, TokenType.DECREMENT));
-                } else if (match('=')) {
-                    emit(simple(c, TokenType.MINUS_ASSIGN));
+                    emit(match('>') ? TokenType.DOUBLE_ARROW : TokenType.ARROW);
                 } else {
-                    multiCharScanActive = false;
-                    emit(simple(c, TokenType.MINUS));                 
+                    emit(match('-') ? TokenType.DECREMENT : match('=') ? TokenType.MINUS_ASSIGN : TokenType.MINUS);
                 }
-                break;
             }
-            case '*': {
-                if (!peekWhitespace()) {
-                    /*
-                        @HINT: 
-                        
-                        Assume multiple character token if there is 
-                        no whitespace character until it becomes
-                        clear no additional characters can be matched
-                    */
-                    multiCharScanActive = true;
-                    multiCharScanBuffer.append(c);
-                }
-
+            case '*' -> emit(match('=') ? TokenType.STAR_ASSIGN : TokenType.STAR);
+            case '/' -> emit(match('=') ? TokenType.SLASH_ASSIGN : TokenType.SLASH);
+            case '%' -> emit(match('=') ? TokenType.MOD_ASSIGN : match('%') ? TokenType.ANNOTATION : TokenType.MODULO);
+            case '&' -> emit(match('&') ? TokenType.LOGICAL_AND : TokenType.BIT_AND);
+            case '|' -> emit(match('|') ? TokenType.LOGICAL_OR : match('>') ? TokenType.CONS : TokenType.BIT_OR);
+            case '<' -> emit(match('<') ? TokenType.SHIFT_LEFT : match('=') ? TokenType.LESS_EQUAL : TokenType.LESS);
+            case '>' -> emit(match('>') ? TokenType.SHIFT_RIGHT : match('=') ? TokenType.GREATER_EQUAL : TokenType.GREATER);
+            case '!' -> {
                 if (match('=')) {
-                    emit(simple(c, TokenType.STAR_ASSIGN));
+                    emit(match('=') ? TokenType.STRICT_NOT_EQUAL : TokenType.NOT_EQUAL);
                 } else {
-                    multiCharScanActive = false;
-                    emit(simple(c, TokenType.STAR));
+                    emit(TokenType.LOGICAL_NOT);
                 }
-                break;
             }
-            case '/': {
-                if (!peekWhitespace()) {
-                    /*
-                        @HINT: 
-                        
-                        Assume multiple character token if there is 
-                        no whitespace character until it becomes
-                        clear no additional characters can be matched
-                    */
-                    multiCharScanActive = true;
-                    multiCharScanBuffer.append(c);
-                }
-
+            case '=' -> {
                 if (match('=')) {
-                    emit(simple(c, TokenType.SLASH_ASSIGN));
+                    emit(match('=') ? TokenType.STRICT_EQUAL : TokenType.EQUAL);
                 } else {
-                    multiCharScanActive = false;
-                    emit(simple(c, TokenType.SLASH));
+                    emit(match('>') ? TokenType.DIRECTED : TokenType.ASSIGN);
                 }
-                break;
             }
-            case '%': {
-                if (!peekWhitespace()) {
-                    /*
-                        @HINT: 
-                        
-                        Assume multiple character token if there is 
-                        no whitespace character until it becomes
-                        clear no additional characters can be matched
-                    */
-                    multiCharScanActive = true;
-                    multiCharScanBuffer.append(c);
-                }
+            case '.' -> emit(match('.') ? TokenType.RANGE : TokenType.DOT);
+            case ':' -> emit(match(':') ? TokenType.JOINER : TokenType.COLON);
+            case '(' -> emit(TokenType.LPAREN);
+            case ')' -> emit(TokenType.RPAREN);
+            case '{' -> emit(TokenType.LBRACE);
+            case '}' -> emit(TokenType.RBRACE);
+            case '[' -> emit(TokenType.LBRACKET);
+            case ']' -> emit(TokenType.RBRACKET);
+            case ',' -> emit(TokenType.COMMA);
+            case ';' -> emit(TokenType.SEMICOLON);
+            case '?' -> emit(TokenType.QUESTION);
+            case '@' -> emit(TokenType.AT);
 
-                if (match('=')) {
-                    emit(simple(c, TokenType.MOD_ASSIGN));
-                } else if (match('%')) {
-                    emit(simple(c, TokenType.ANNOTATION));
-                } else {
-                    multiCharScanActive = false;
-                    emit(simple(c, TokenType.MODULO));
-                }
-                break;
-            }
-            case '&': {
-                if (!peekWhitespace()) {
-                    /*
-                        @HINT: 
-                        
-                        Assume multiple character token if there is 
-                        no whitespace character until it becomes
-                        clear no additional characters can be matched
-                    */
-                    multiCharScanActive = true;
-                    multiCharScanBuffer.append(c);
-
-                   char nextChar = peek();
-
-                   if (nextChar == '.') {
-                       // @HINT: about to match a type
-                       return;
-                   }
-                }
-
-                if (match('&')) {
-                    emit(simple(c, TokenType.LOGICAL_AND));
-                } else {
-                    multiCharScanActive = false;
-                    emit(simple(c, TokenType.BIT_AND));
-                }
-                break;
-            }
-            case '|': {
-                if (!peekWhitespace()) {
-                    /*
-                        @HINT: 
-                        
-                        Assume multiple character token if there is 
-                        no whitespace character until it becomes
-                        clear no additional characters can be matched
-                    */
-                    multiCharScanActive = true;
-                    multiCharScanBuffer.append(c);
-                }
-
-                if (match('|')) {
-                    emit(simple(c, TokenType.LOGICAL_OR));
-                } else {
-                    multiCharScanActive = false;
-                    emit(simple(c, TokenType.BIT_OR));
-                }
-                break;
-            }
-            case '<': {
-                if (!peekWhitespace()) {
-                    /*
-                        @HINT: 
-                        
-                        Assume multiple character token if there is 
-                        no whitespace character until it becomes
-                        clear no additional characters can be matched
-                    */
-                    multiCharScanActive = true;
-                    multiCharScanBuffer.append(c);
-                }
-
-                if (match('<')) {
-                    emit(simple(c, TokenType.SHIFT_LEFT));
-                } else if (match('=')) {
-                    emit(simple(c, TokenType.LESS_EQUAL));
-                } else {
-                    multiCharScanActive = false;
-                    emit(simple(c, TokenType.LESS));
-                }
-                break;
-            }
-            case '>': {
-                if (!peekWhitespace()) {
-                    /*
-                        @HINT: 
-                        
-                        Assume multiple character token if there is 
-                        no whitespace character until it becomes
-                        clear no additional characters can be matched
-                    */
-                    multiCharScanActive = true;
-                    multiCharScanBuffer.append(c);
-                }
-
-                if (match('>')) {
-                    emit(simple(c, TokenType.SHIFT_RIGHT));
-                } else if (match('=')) {
-                    emit(simple(c, TokenType.GREATER_EQUAL));
-                } else {
-                    multiCharScanActive = false;
-                    emit(simple(c, TokenType.GREATER));
-                }
-                break;
-            }
-            case '!': {
-                if (!peekWhitespace()) {
-                    /*
-                        @HINT: 
-                        
-                        Assume multiple character token if there is 
-                        no whitespace character until it becomes
-                        clear no additional characters can be matched
-                    */
-                    multiCharScanActive = true;
-                    multiCharScanBuffer.append(c);
-                }
-
-                if (match('=')) {
-                    emit(simple(c, TokenType.NOT_EQUAL));
-                } else {
-                    multiCharScanActive = false;
-                    emit(simple(c, TokenType.LOGICAL_NOT));
-                }
-                break;
-            }
-            case '=': {
-                if (!peekWhitespace()) {
-                    /*
-                        @HINT: 
-                        
-                        Assume multiple character token if there is 
-                        no whitespace character until it becomes
-                        clear no additional characters can be matched
-                    */
-                    multiCharScanActive = true;
-                    multiCharScanBuffer.append(c);
-                }
-
-                if (match('=')) {
-                    if (match('=')) {
-                        emit(simple(c, TokenType.STRICT_EQUAL));
-                    } else {
-                        emit(simple(c, TokenType.EQUAL));
-                    }
-                } else if (match('>')) {
-                    emit(simple(c, TokenType.DIRECTED));
-                } else {
-                    multiCharScanActive = false;
-                    emit(simple(c, TokenType.ASSIGN));
-                }
-                break;
-            }
-            case '(': emit(simple(c, TokenType.LPAREN)); break;
-            case ')': emit(simple(c, TokenType.RPAREN)); break;
-            case '{': emit(simple(c, TokenType.LBRACE)); break;
-            case '}': emit(simple(c, TokenType.RBRACE)); break;
-            case '[': emit(simple(c, TokenType.LBRACKET)); break;
-            case ']': emit(simple(c, TokenType.RBRACKET)); break;
-            case ',': emit(simple(c, TokenType.COMMA)); break;
-            case '.': {
-                if (!peekWhitespace()) {
-                    /*
-                        @HINT: 
-                        
-                        Assume multiple character token if there is 
-                        no whitespace character until it becomes
-                        clear no additional characters can be matched
-
-                        If multiple character sca is already active
-                        then, try to verify that we are reading a 
-                        reference type.
-                    */
-                    if (multiCharScanActive) {
-                        char prevChar = multiCharScanBuffer.charAt(0);
-                        if (prevChar != '&') {
-                          throw new Exception("invalid token image sequence found: " + "`" prevChar + c + "`");
-                        }
-                    } else {
-                        multiCharScanActive = true;
-                    }
-                    multiCharScanBuffer.append(c);
-                }
-
-                char nextChar = peek();
-
-                if (Character.isDigit(nextChar) || isSpecialCharacter(nextChar)) {
-                    emit(simple(nextChar, TokenType.UNKNOWN));
-                } else if (Character.isLetter(nextChar) && Character.isLetter(peek(true))) {
-                    /* @HINT: About to match a type annotation (e.g. `.int32`, `.byte`, `.bool`) */
-                    do {
-                        multiCharScanBuffer.append(advance());
-                    } while (!peekWhitespace());
-                    
-                    String text = multiCharScanBuffer.toString();
-                    
-                    if (text.equals(new String(".bool"))) {
-                        emit(simple(nextChar, TokenType.TYPE_BOOL));
-                    } else if (text.equals(new String(".byte"))) {
-                        emit(simple(nextChar, TokenType.TYPE_BYTE));
-                    } else if (text.equals(new String(".uint8"))) {
-                        emit(simple(nextChar, TokenType.TYPE_UINT));
-                    } else if (text.equals(new String(".uint16"))) {
-                        emit(simple(nextChar, TokenType.TYPE_UINT));
-                    } else if (text.equals(new String(".uint32"))) {
-                        emit(simple(nextChar, TokenType.TYPE_UINT));
-                    } else if (text.equals(new String(".uint64"))) {
-                        emit(simple(nextChar, TokenType.TYPE_UINT));
-                    } else if (text.equals(new String(".double"))) {
-                        emit(simple(nextChar, TokenType.TYPE_DBL));
-                    } else if (text.equals(new String(".float"))) {
-                        emit(simple(nextChar, TokenType.TYPE_FLT));
-                    } else if (text.equals(new String(".long"))) {
-                        emit(simple(nextChar, TokenType.TYPE_LONG));
-                    } else if (text.equals(new String(".any"))) {
-                        emit(simple(nextChar, TokenType.TYPE_ANY));
-                    } else if (text.equals(new String(".anynumber"))) {
-                        emit(simple(nextChar, TokenType.TYPE_ANYNUMBER));
-                    } else if (text.equals(new String(".anypointer"))) {
-                        emit(simple(nextChar, TokenType.TYPE_ANYPOINTER));
-                    } else if (text.equals(new String(".str"))) {
-                        emit(simple(nextChar, TokenType.TYPE_STR));
-                    } else if (text.equals(new String(".char"))) {
-                        emit(simple(nextChar, TokenType.TYPE_CHAR));
-                    } else if (text.equals(new String(".nil"))) {
-                        emit(simple(nextChar, TokenType.TYPE_NIL));
-                    } else if (text.equals(new String(".int"))) {
-                        emit(simple(nextChar, TokenType.TYPE_INT));
-                    } else {
-                        emit(simple(nextChar, TokenType.TYPE_CUSTOM));
-                    }
-                } else {
-                    multiCharScanActive = false;
-                    emit(simple(c, TokenType.DOT));
-                }
-                break;
-            }
-            case ':': {
-                if (!peekWhitespace()) {
-                    /*
-                        @HINT: 
-                        
-                        Assume multiple character token if there is 
-                        no whitespace character until it becomes
-                        clear no additional characters can be matched
-                    */
-                    multiCharScanActive = true;
-                    multiCharScanBuffer.append(c);
-                }
-                
-                if (match(':')) {
-                    emit(simple(c, TokenType.JOINER));
-                } else {
-                    multiCharScanActive = false;
-                    emit(simple(c, TokenType.COLON));
-                }
-                break;
-            }
-            case ';': emit(simple(c, TokenType.SEMICOLON)); break;
-            case '@': emit(simple(c, TokenType.AT)); break;
-
-            default: error("Unexpected character found: '" + String.valueOf(c) + "'"); break;
+            default -> errorAtStart("Unexpected character found: '" + c + "'");
         }
     }
 
@@ -730,564 +419,212 @@ public class Tokenizer {
     /**
      * Collect a keyword or identifier.
      *
-     * @param first
-     * @param col
+     * @throws Exception
+     */
+    private void readIdentifier() throws Exception {
+        int start = position - 1;
+        while (isIdentifierPart(peek())) advance();
+
+        String text = source.substring(start, position);
+
+        /* @HINT: `self&` is a single token, while `self & x` stays a bitwise expression */
+        if (text.equals("self") && peek() == '&' && peek(1) != '&') {
+            advance();
+            emit(TokenType.SELF, "self&");
+            return;
+        }
+
+        emit(KEYWORDS.getOrDefault(text, TokenType.IDENTIFIER), text);
+    }
+
+    /**
+     * Collect a type annotation. 
+     *
+     * @NOTE: The whole word is read before it is looked up, so `.anynumber`
+     * is never split into `.any` and `number`.
      *
      * @throws Exception
      */
-    private void readIdentifier(char first, int col) throws Exception {
-        multiCharScanActive = true;
+    private void readType() throws Exception {
+        int start = position - 1;
+        while (isIdentifierPart(peek())) advance();
 
-        if (first !== null) {
-            multiCharScanBuffer.append(first);
-        } else {
-            NullPointerException npEx = new NullPointerException(
-                "reading first character (as null) of <identifier> on line: " + line
-            );
-            error("invalid <identifier> found", npEx);
-        }
-
-        while (isIdentifierPart(peek())) multiCharScanBuffer.append(advance());
-
-        String text = multiCharScanBuffer.toString();
-        multiCharScanBuffer.delete(
-            0,
-            multiCharScanBuffer.length()
-        );
-        
-        TokenType type = text.equals(new String("null"))
-            ? TokenType.NULL
-            : KEYWORDS.getOrDefault(text, TokenType.IDENTIFIER);
-        
-        emit(new Token(type, text, line, col));
+        String text = source.substring(start, position);
+        emit(BUILT_IN_TYPES.getOrDefault(text, TokenType.TYPE_CUSTOM), text);
     }
 
     /**
      * Collect a number literal.
      *
      * @param first
-     * @param col
      *
      * @throws Exception
      */
-    private void readNumber(char first, int col) throws Exception {
-        multiCharScanActive = true;
-        multiCharScanBuffer.append(first);
+    private void readNumber(char first) throws Exception {
+        int start = position - 1;
 
-        boolean isHex = false;
-        boolean hasDecimal = false;
-        boolean hasExponent = false;
-
-        if (first == '0' && peek() == 'x') {
-            multiCharScanBuffer.append(advance());
-            isHex = true;
-            while (isHexDigit(peek())) multiCharScanBuffer.append(advance());
-
-            String text = multiCharScanBuffer.toString();
-            multiCharScanBuffer.delete(
-                0,
-                multiCharScanBuffer.length()
-            );
-
-            emit(new Token(TokenType.INT_LITERAL, text, line, col));
+        if (first == '0' && (peek() == 'x' || peek() == 'X')) {
+            advance();
+            if (!isHexDigit(peek())) errorAtStart("Expected a hexadecimal digit after `0x`");
+            while (isHexDigit(peek())) advance();
+            endNumber();
+            emit(TokenType.INT_LITERAL, source.substring(start, position));
             return;
         }
 
-        while (isDigit(peek())) multiCharScanBuffer.append(advance());
+        boolean hasDecimal = first == '.';
+        while (isDigit(peek())) advance();
 
-        if (peek() == '.') {
+        /* @HINT: The digit check keeps the range `0..8` from being read as the float `0.` */
+        if (!hasDecimal && peek() == '.' && isDigit(peek(1))) {
             hasDecimal = true;
             advance();
-            while (isDigit(peek())) multiCharScanBuffer.append(advance());
+            while (isDigit(peek())) advance();
+        }
 
-            if (peek() == 'e' || peek() == 'E') {
+        /* @HINT: An exponent needs its `e`: `1.5-3` is a subtraction and `1.5e-3` is one number */
+        boolean hasExponent = false;
+        if (peek() == 'e' || peek() == 'E') {
+            boolean signed = peek(1) == '-' || peek(1) == '+';
+            if (isDigit(peek(signed ? 2 : 1))) {
                 hasExponent = true;
-                multiCharScanBuffer.append(advance());
-                if (peek() == '+' || peek() == '-') multiCharScanBuffer.append(advance());
-                while (isDigit(peek())) multiCharScanBuffer.append(advance());
+                advance();
+                if (signed) advance();
+                while (isDigit(peek())) advance();
             }
         }
 
-        String text = multiCharScanBuffer.toString();
-        multiCharScanBuffer.delete(
-            0,
-            multiCharScanBuffer.length()
+        endNumber();
+        emit(
+            hasDecimal || hasExponent ? TokenType.DOUBLE_LITERAL : TokenType.INT_LITERAL,
+            source.substring(start, position)
         );
+    }
 
-        if (hasDecimal || hasExponent) {
-            emit(new Token(
-                TokenType.DOUBLE_LITERAL,
-                text,
-                line,
-                col
-            ));
-            return;
+    private void endNumber() throws Exception {
+        if (isIdentifierPart(peek())) {
+            errorAtStart("Unexpected character found: '" + peek() + "' inside a number");
         }
-
-        if (!hasDecimal && !hasExponent) {
-            emit(new Token(
-                TokenType.LONG_LITERAL,
-                text,
-                line,
-                col
-            ));
-            return;
-        }
-
-        emit(new Token(
-            hasDecimal && !hasExponent ? TokenType.FLOAT_LITERAL : TokenType.INT_LITERAL,
-            text,
-            line,
-            col
-        ));
     }
 
     /**
-     * Collect a string literal (formatted or not).
-     * 
+     * Collect a string literal. The text of a formatted string is
+     * forwarded raw, because the parser still has to find its `{...}` parts.
+     *
      * @param quote
      * @param formatted
-     * @param col
      *
      * @throws Exception
      */
-    private void readString(char quote, boolean formatted, int col) throws Exception {
-        multiCharScanActive = true;
-        multiCharScanBuffer.append(formatted ? "f/" + quote : quote);
+    private void readString(char quote, boolean formatted) throws Exception {
+        int start = position;
 
-        char c = peek();
-        
-        while (c != quote) {
-    
-            if (isAtEnd(c)) {
-              error("Unterminated string literal found");
-            }
-    
-            if (c == '\\') {
-                advance(); /* @HINT: discard reverse solidus character */
-                
-                char esc = peek();
-                switch (esc) {
-    
-                    case 'n' -> {
-                        advance();
-                        multiCharScanBuffer.append('\n');
-                    }
-                    case 't' -> {
-                        advance();
-                        multiCharScanBuffer.append('\t');
-                    }
-                    case 'r' -> {
-                        advance();
-                        multiCharScanBuffer.append('\r');
-                    }
-                    case 'b' -> {
-                        advance();
-                        multiCharScanBuffer.append('\b');
-                    }
-                    case 'f' -> {
-                        advance();
-                        multiCharScanBuffer.append('\f');
-                    }
-                    case '\\' -> {
-                        advance();
-                        multiCharScanBuffer.append('\\');
-                    }
-                    case '\'' -> {
-                        advance();
-                        multiCharScanBuffer.append('\'');
-                    }
-                    case '"' -> {
-                        advance();
-                        multiCharScanBuffer.append('\"');
-                    }
-                    case 'u' -> {
-                        multiCharScanBuffer.append(readUnicodeEscape());
-                    }
-    
-                    default -> error("Invalid escape sequence: \\" + esc);
-                }
-            } else {
-                 multiCharScanBuffer.append(advance())
-            }
-            
-            c = peek();
+        while (peek() != quote) {
+            if (isAtEnd()) errorAtStart("Unterminated string literal found");
+            if (advance() == '\\' && !isAtEnd()) advance();
         }
-    
-        multiCharScanBuffer.append(advance()); /* @HINT: consume the closing quote character */
-        
-        String text = multiCharScanBuffer.toString();
-        multiCharScanBuffer.delete(
-            0,
-            multiCharScanBuffer.length()
-        );
-        
-        emit(new Token(
-            formatted ? TokenType.FORMATTED_STRING : TokenType.STRING,
-            text,
-            line,
-            col
-        ));
+
+        String text = source.substring(start, position);
+        advance();
+
+        if (formatted) {
+            emit(TokenType.FORMATTED_STRING, text);
+            return;
+        }
+
+        try {
+            emit(TokenType.STRING, unescape(text));
+        } catch (IllegalArgumentException ex) {
+            errorAtStart(ex.getMessage());
+        }
     }
 
     /* ============================
-       Helpers
+       Low-level helpers
     ============================ */
 
-    
+    private boolean isAtEnd() {
+        return position >= source.length();
+    }
 
-    /**
-     * Consume the next character in the input stream
-     *
-     * @throws Exception
-     * @returns char
-     */
-    private char advance() throws Exception {
-        boolean READER_EOF = false;
-        char c = ' ';
-
-        Exception exp = new Exception(
-            "could not advance to next character in stream"
-        );
-        
-        try {
-            if (bufferPos >= buffer.length()) {
-                buffer = reader.readLine();
-                
-                if (buffer == null) {
-                    READER_EOF = true;
-                } else {
-                    buffer += '\n';
-                }
-                bufferPos = 0;
-            }
-
-            if (READER_EOF) {
-                c = '\0';
-            } else {
-                c = buffer.charAt(bufferPos++);
-                column++;
-            }
-        } catch (IOException ex) {
-            exp.initCause(ex);
-            throw exp;
-        }
-        
-        if (isAtNewLine(c)) {
+    private char advance() {
+        char c = source.charAt(position++);
+        if (c == '\n') {
             line++;
-            column = 0;
+            column = 1;
+        } else {
+            column++;
         }
-        
         return c;
     }
 
-    /**
-     * Peek at the next character in the input stream
-     *
-     * @throws Exception
-     * @returns char
-     */
-    private char peek() throws Exception {
-        char c = advance();
-        
-        bufferPos--;
-        column--;
-        
-        return c;
+    private char peek() {
+        return peek(0);
     }
 
     /**
-     * Peek at the next character or the character ahead of 
-     * the next character in the input stream.
-     *
-     * @param setBufferPos_IncrByOne
-     *
-     * @throws Exception
-     * @returns char 
+     * Peek at the character `distance` places after the next one.
      */
-    private char peek(boolean setBufferPos_IncrByOne) throws Exception {
-        if (!setBufferPos_IncrByOne) {
-            return peek();
-        }
-
-        char c = advance();
-        c = advance();
-        
-        bufferPos-=2;
-        column-=2;
-        
-        return c;
+    private char peek(int distance) {
+        return position + distance < source.length() ? source.charAt(position + distance) : END;
     }
 
     /**
      * Match and consume the character only when it is expected.
-     *
-     * @param expected
-     *
-     * @throws Exception
-     * @returns boolean
      */
-    private boolean match(char expected) throws Exception {
-        if (peek() != expected) return false;
-        
-        if (multiCharScanActive) {
-            /* @HINT: Keep consumed character */
-            multiCharScanBuffer.append(advance())
-        } else {
-            /* @HINT: Discard consumed character */
-            advance();
-        }
-        
+    private boolean match(char expected) {
+        if (isAtEnd() || peek() != expected) return false;
+        advance();
         return true;
     }
 
     /**
-     * Test that the next character is not an `EOL` character.
-     *
-     * @param nextOnAdvance
-     *
-     * @returns boolean
+     * Forward an operator or punctuation token, whose image is
+     * everything read since the token started.
      */
-    private boolean isAtEnd(char nextOnAdvance) {
-        return nextOnAdvance == '\0';
+    private void emit(TokenType type) throws Exception {
+        int length = column - startColumn;
+        emit(type, source.substring(position - length, position));
     }
 
-    /**
-     * Check if the next character is a new line character.
-     *
-     * @param nextOnAdvance
-     *
-     * @returns boolean
-     */
-    private boolean isAtNewLine(char nextOnAdvance) {
-        return nextOnAdvance == '\n';
-    }
-
-    /**
-     * Forward current token to the token queue only when the
-     * token is of a known token type else fail.
-     *
-     * @param token
-     *
-     * @throws Exception
-     */
-    private void emit(Token token) throws Exception {   
-        boolean interrupted = false;
-        
-        if (multiCharScanActive) {
-            multiCharScanActive = false;
-        }
-        
-        try {
-            while (!tokenQueue.isAtCapacity()) {
-                try {
-                    if (token.getType() != TokenType.UNKNOWN) {
-                        if(!tokenQueue.pushNextToken(token)) {
-                            /* @HINT: Token was not queued; so, hard fail! */
-                            error("Unexpected issue with queuing token: '"+token.getImage()+"'");
-                        }
-                    } else {
-                        error("Unexpected token image: '"+token.getImage()+"'");
-                    }
-                    interrupted = false;
-                    break;
-                } catch (InterruptedException ex) {
-                    NoticeConsoleLogger.logMessage(
-                        "TOKENIZER",
-                        "thread running lexer interrupted with message: " + ex.getMessage()
-                    );
-                    
-                    /* 
-                        @HINT: 
-                        
-                        Record that an interruption happened but defer 
-                        restoring the interrupted status to later.
-                    */
-                    interrupted = true;
-                    break;
-                }
-            }
-        } finally {
-            if (interrupted) {
-                /* @HINT: Restore interrupted status */
-                Thread.currentThread().interrupt();
-            }
+    private void emit(TokenType type, String image) throws Exception {
+        if (!tokenQueue.pushNextToken(new Token(type, image, startLine, startColumn))) {
+            /* @HINT: Token was not queued; so, hard fail! */
+            errorAtStart("Unexpected issue with queuing token: '" + image + "'");
         }
     }
 
-    /**
-     * Package and setup a brand new `Token` instance.
-     * 
-     * @param currentOnAdvance
-     * @param type
-     *
-     * @returns Token
-     */
-    private Token simple(char currentOnAdvance, TokenType type) {
-        String text = multiCharScanActive
-            ? multiCharScanBuffer.toString()
-            : String.valueOf(currentOnAdvance);
-        
-        multiCharScanBuffer.delete(
-            0,
-            multiCharScanBuffer.length()
-        );
-        return new Token(
-            type,
-            text,
-            line,
-            column
-        );
-    }
-
-    /**
-     * Check that character is a special character.
-     *
-     * @param c
-     *
-     * @returns boolean
-     */
-    private boolean isSpecialCharacter (char c) {
-        return c == '%' || c == '&' || c == '|' || c == '?' || c == '$' || c == '@' || c == '!' || c == '=';
-    }
-
-    /**
-     * Check that character is a whitespace character.
-     *
-     * @param c
-     *
-     * @returns boolean
-     */
     private boolean isWhitespace (char c) {
-        // Character.isWhitespace(c);
-        return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f' || c == '\b';
+        return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f' || c == '\b' || c == '\uFEFF';
     }
 
-    /**
-     * Peek the next character in the input stream and
-     * check if it is a whitespace character.
-     *
-     * @throws Exception
-     * @returns boolean
-     */
-    private boolean peekWhitespace () throws Exception {
-        if (isWhitespace(peek())) return true;
-        return false;
-    }
-
-    /**
-     * Check that character is a digit character.
-     *
-     * @param c
-     *
-     * @returns boolean
-     */
     private boolean isDigit (char c) {
-        // Character.isDigit(c);
         return c >= '0' && c <= '9';
     }
 
-    /**
-     * Check that character is a hexadecimal character.
-     *
-     * @param c
-     *
-     * @returns boolean
-     */
     private boolean isHexDigit (char c) {
         return isDigit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
     }
 
-    /**
-     * Detect the start of a comment.
-     *
-     * @param c
-     *
-     * @throws Exception
-     * @returns boolean
-     */
-    private boolean isCommentStart (char c) throws Exception {
-        if (c == '#') {
-            return true;
-        }
-
-        if (c == '/') {
-            char characterAhead = peek();
-            return characterAhead == '*';
-        }
-
-        return false;
-    }
-
-    /**
-     * Detect the end of a comment.
-     *
-     * @param start
-     * @param curr
-     *
-     * @throws Exception
-     * @returns boolean
-     */
-    private boolean isCommentEnd(char start, char curr) throws Exception {
-        if (start == '#') {
-            return isAtNewLine(curr);
-        }
-        
-        if (start == '/') {
-            char characterAhead = peek();
-            return curr == "*" && characterAhead == '/';
-        }
-
-        NoticeConsoleLogger.logMessage(
-            "TOKENIZER",
-            "plausible unexpected character: '"+start+"' at the start of comment"
-        );
-        return false;
-    }
-
-    /**
-     * Detect the start of an identifier/keyword.
-     *
-     * @param c
-     *
-     * @returns boolean
-     */
     private boolean isIdentifierStart(char c) {
-        return Character.isLetter(c) || c == '$' || c == '_';
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '$' || c == '_';
     }
 
-    /**
-     * Detect the middle/end of an identifier/keyword.
-     *
-     * @param c
-     *
-     * @returns boolean
-     */
     private boolean isIdentifierPart(char c) {
-        return isIdentifierStart(c) || isDigit(c) || c == '_';
+        return isIdentifierStart(c) || isDigit(c);
     }
 
     /**
-     * Raise an checked exception by itself.
-     *
-     * @param message
-     *
-     * @throws Exception
+     * Raise a checked exception at the current position.
      */
     private void error(String message) throws Exception {
-        throw new Exception("[Line " + line + ", Col " + column + "]; " + message);
+        throw new Exception("[line: " + line + ", column: " + column + "]; " + message);
     }
 
     /**
-     * Raise a checked exception that wraps an
-     * unchecked (runtime) exception.
-     *
-     * @param message
-     * @param ex
-     *
-     * @throws Exception
+     * Raise a checked exception at the start of the current token.
      */
-    private void error(String message, RuntimeException ex) throws Exception {
-        throw new Exception("[Line " + line + ", Col " + column + "]; " + message, ex);
+    private void errorAtStart(String message) throws Exception {
+        throw new Exception("[line: " + startLine + ", column: " + startColumn + "]; " + message);
     }
 }

@@ -1,7 +1,6 @@
 package com.codedev.antro.compiler.frontend.ast.rules;
 
 import java.util.List;
-import java.util.Collections;
 
 import com.codedev.antro.compiler.frontend.lexer.Token;
 import com.codedev.antro.compiler.frontend.ast.vocabulary.Expr;
@@ -14,65 +13,45 @@ import com.codedev.antro.compiler.frontend.ast.vocabulary.Expr;
  */
 
 /**
- * Represents a function or method call expression.
- * It stores the 'callee' (the expression being called), 
- * the arguments passed to it, and the closing parenthesis for location info.
+ * Represents a function or method call expression. The callee is what comes
+ * before `::` (e.g., `items` in `call: items::push(1)`) and is null for a plain call.
  */
-public class Call extends Expr {
-    private final Token name;
+public final class Call extends Expr {
+    private final Token identifier;
     private final Expr callee;
-    private final Token paren;
+    private final Token closingParen;
+    private final List<Expr> arguments;
 
-    private List<Expr> arguments = Collections.emptyList();
-
-    /**
-     * Constructs a new Call expression.
-     * 
-     * @param name      The token holding the function name.
-     * @param callee    The expression representing the function.
-     * @param paren     The closing parenthesis token.
-     * @param arguments The list of argument expressions.
-     */
-    public Call(Token name, Expr callee, Token paren, List<Expr> arguments) {
-        this.name = name;
+    public Call(Token identifier, Expr callee, Token closingParen, List<Expr> arguments) {
+        this.identifier = identifier;
         this.callee = callee;
-        this.paren = paren;
-        this.arguments = arguments;
+        this.closingParen = closingParen;
+        this.arguments = List.copyOf(arguments);
     }
 
-    /**
-     * Implements the Visitor pattern hook.
-     * Dispatches the call to the visitor's specific visitCall method.
-     */
     @Override
     public <R> R accept(Expr.Visitor<R> visitor) {
         return visitor.visitCall(this);
     }
 
-    /**
-     * Returns the function name
-     */
+    @Override
+    public Token getAnchor() {
+        return identifier;
+    }
+
     public final Token getIdentifier() {
-        return name;
+        return identifier;
     }
 
-    /**
-     * Returns the expression representing the function being called.
-     */
+    /** Can be null. */
     public final Expr getCallee() {
-        return callee.clone();
+        return callee;
     }
 
-    /**
-     * Returns the closing parenthesis token.
-     */
     public final Token getClosingParen() {
-        return paren.clone();
+        return closingParen;
     }
 
-    /**
-     * Returns the list of argument expressions.
-     */
     public final List<Expr> getArguments() {
         return arguments;
     }

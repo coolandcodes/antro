@@ -1,0 +1,10 @@
+# mode: dev
+# expect: the constant `c` may already have a value
+require: "sys.module/io";
+require: "sys.module/str";
+require: "errors.module";
+begin: (void) void
+  const c .int;
+  c = 1;
+  c = 2;
+end;

@@ -11,21 +11,15 @@ import com.codedev.antro.compiler.frontend.ast.vocabulary.Stmt;
  */
 
 /**
- * Represents the module loading facilities for source files.
+ * Represents `require: "module/path" as name;`.
  */
-public class Require extends Stmt {
+public final class Require extends Stmt {
     private final Token path;
-    private final Token namespace;
+    private final Token alias;
 
-    /**
-     * Constructs a new Require statement.
-     * 
-     * @param _path the path of the module being required.
-     * @param _namespace the dynamic namespace for the moddule eing required.
-     */
-    public Require (Token _path, Token _namespace) {
-        this.path = _path;
-        this.namespace = _namespace;
+    public Require(Token path, Token alias) {
+        this.path = path;
+        this.alias = alias;
     }
 
     @Override
@@ -33,11 +27,17 @@ public class Require extends Stmt {
         return visitor.visitRequire(this);
     }
 
+    @Override
+    public Token getAnchor() {
+        return path;
+    }
+
     public final Token getPath() {
         return path;
     }
 
-    public final Token getNamespace() {
-        return namespace;
+    /** Can be null. */
+    public final Token getAlias() {
+        return alias;
     }
 }

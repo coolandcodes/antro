@@ -1,0 +1,8 @@
+# mode: dev
+# expect: Only `def` functions can be marked
+require: "sys.module/io";
+require: "sys.module/str";
+require: "errors.module";
+begin: (void) void
+  var <%IO> f () void { }
+end;

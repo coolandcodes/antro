@@ -1,0 +1,8 @@
+# mode: dev
+# expect: the number -1 does not fit in `.uint8`
+require: "sys.module/io";
+require: "sys.module/str";
+require: "errors.module";
+begin: (void) void
+  var b .uint8 = -1;
+end;

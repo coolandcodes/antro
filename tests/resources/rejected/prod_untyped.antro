@@ -1,0 +1,9 @@
+# mode: prod
+# expect: the parameter `a` has no type
+require: "sys.module/io";
+require: "sys.module/str";
+require: "errors.module";
+def: f(a) void { guard { } };
+begin: (void) void
+
+end;

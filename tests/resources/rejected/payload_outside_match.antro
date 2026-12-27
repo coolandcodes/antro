@@ -1,0 +1,10 @@
+# mode: dev
+# expect: it is not known here which item
+require: "sys.module/io";
+require: "sys.module/str";
+require: "errors.module";
+enum E { A ({ n .int }), B };
+begin: (void) void
+  var e = E:A[1];
+  call: print(e:n);
+end;

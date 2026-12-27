@@ -1,7 +1,6 @@
 package com.codedev.antro.compiler.frontend.ast.rules;
 
-import java.util.List;
-
+import com.codedev.antro.compiler.frontend.lexer.Token;
 import com.codedev.antro.compiler.frontend.ast.vocabulary.Expr;
 import com.codedev.antro.compiler.frontend.ast.vocabulary.Stmt;
 
@@ -13,18 +12,18 @@ import com.codedev.antro.compiler.frontend.ast.vocabulary.Stmt;
  */
 
 /**
- * A concreate implementation of the `retn *;` statement
+ * Represents `retn`. The owner says what receives the value: the
+ * function, the `match` arm or the `use` block that it is written in.
  */
-public class Return extends Stmt {
+public final class Return extends Stmt {
+    private final Token token;
     private final Expr value;
+    private final ReturnOwner owner;
 
-    /**
-     * Constructs a new Return statement.
-     * 
-     * @param value the expression value returned.
-     */
-    public Return(Expr value) {
+    public Return(Token token, Expr value, ReturnOwner owner) {
+        this.token = token;
         this.value = value;
+        this.owner = owner;
     }
 
     @Override
@@ -32,7 +31,21 @@ public class Return extends Stmt {
         return visitor.visitReturn(this);
     }
 
+    @Override
+    public Token getAnchor() {
+        return token;
+    }
+
+    public final Token getToken() {
+        return token;
+    }
+
+    /** Can be null. */
     public final Expr getValue() {
         return value;
+    }
+
+    public final ReturnOwner getOwner() {
+        return owner;
     }
 }

@@ -1,0 +1,10 @@
+# mode: prod
+# expect: without saying so
+require: "sys.module/io";
+require: "sys.module/str";
+require: "errors.module";
+begin: (void) void
+  var i .int = 1;
+  var d .double = i;
+  call: print(d);
+end;

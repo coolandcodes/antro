@@ -1,9 +1,6 @@
 package com.codedev.antro.compiler.frontend.ast.rules;
 
-import java.util.List;
-import java.util.Collections;
-
-import com.codedev.antro.compiler.frontend.ast.vocabulary.Expr;
+import com.codedev.antro.compiler.frontend.lexer.Token;
 import com.codedev.antro.compiler.frontend.ast.vocabulary.Stmt;
 
 /*
@@ -14,28 +11,15 @@ import com.codedev.antro.compiler.frontend.ast.vocabulary.Stmt;
  */
 
 /**
- * A concrete implementation of the `invariants` block
+ * A concrete implementation of the `guard` block
  */
-public class Invariants extends Stmt {
-    private List<Expr> exprList = Collections.emptyList();
-    private List<Stmt> stmtList = Collections.emptyList();
+public final class Invariants extends Stmt {
+    private final Token token;
+    private final Block body;
 
-    /**
-     * Constructs a new Invariants block
-     * 
-     * @param _exprList list if expression for `invariants` block.
-     */
-    public Invariants (List<Expr> _exprList) {
-        this.exprList = _exprList;
-    }
-
-    /**
-     * Constructs a new Invariants block
-     * 
-     * @param _stmtList list of statements for `invariants` block.
-     */
-    public Invariants (List<Stmt> _stmtList) {
-        this.stmtList = _stmtList;
+    public Invariants(Token token, Block body) {
+        this.token = token;
+        this.body = body;
     }
 
     @Override
@@ -43,7 +27,16 @@ public class Invariants extends Stmt {
         return visitor.visitInvariants(this);
     }
 
-    public final List<Expr> getExpressions() {
-        return exprList;
+    @Override
+    public Token getAnchor() {
+        return token;
+    }
+
+    public final Token getToken() {
+        return token;
+    }
+
+    public final Block getBody() {
+        return body;
     }
 }

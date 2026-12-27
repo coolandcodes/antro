@@ -1,0 +1,61 @@
+require: "sys.module/io";
+require: "asserts.module"; # `getType(...)` is defined here
+require: "errors.module";
+enum Shape_2D {
+  Circle ({ radius .double }),
+  Rectangle ({ width .double, height .double }),
+  Square ({ side .double }),
+  Triangle ({ base .double, height .double }),
+  Dot ({ x .double, y .double })
+}
+enum ShipState {
+  FLOAT (.uint8) = 2 + 4,
+  SINK (.uint8, .str) = 4
+};
+struct Student { name .str, grade .char, age .uint8, };
+struct Node { next &.Node, value .int }
+
+const shapes .Shape_2D[] = @{}; # empty array (dynamic grow-only array)
+
+begin: (void)
+  call: shapes::push(Shape_2D:Circle[radius=5.1]);
+  call: shapes::push(Shape_2D:Rectangle[width=12.6, height=4.0]);
+  call: shapes::push(Shape_2D:Square[side=3.5]);
+  call: shapes::push(Shape_2D:Triangle[base=2.2, height=6.3]);
+  for (s in shapes) {
+    var e = call: Error::new("no area");
+    var a = call: UNSAFE_areaOfShape(s) -> eject_on e -> use { retn -1.0; };
+    call: print(f"{call: getType(s)} {s} {a}");
+  }
+  var state .ShipState of SINK = ShipState:SINK;
+  if (state == 4) { call: print("sinking"); }
+  var student .Student = [name = "Patrick", grade = 'A', age = 11];
+  static const grad_student = Student[name = "Efosa", grade = 'B', age = 23];
+  call: print(student:name + " " + student:grade + grad_student:age);
+  student:age += 1;
+  student:age++;
+  call: print(student:age);
+  var list .Node = [next = [next = null, value = 2], value = 1];
+  var at &.Node = list;
+  while (at != null) { call: print(at:value); at = at:next; }
+  call: print(at:value);
+end;
+def: <%IO> UNSAFE_areaOfShape(shape .Shape_2D) .double ->> .Err {
+  const PI = 3.14159;
+  const result = match (shape .Shape_2D) {
+  	.Shape_2D of Circle => {
+	  retn PI * shape:radius * shape:radius;
+	},
+	.Shape_2D of Rectangle => {
+	  retn shape:width * shape:height;
+	},
+	.Shape_2D of Triangle => { (0.5 * shape:base) * shape:height },
+	_ => {
+	  call: print(f"`areaOfShape(...)` called with no way to handle: {call: getType(shape)}");
+	  var error = call: Error::new("unknown shape");
+	  eject_on error;
+  	}
+  };
+  retn result;
+};
+export { .Shape_2D, Shape_2D, shapes, UNSAFE_areaOfShape };

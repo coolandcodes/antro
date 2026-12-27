@@ -1,0 +1,7 @@
+# mode: dev
+# expect: Expected `end` after
+require: "sys.module/io";
+require: "sys.module/str";
+require: "errors.module";
+begin: (void)
+  call: print(1);

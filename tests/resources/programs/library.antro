@@ -1,0 +1,68 @@
+require: "sys.module/io";
+require: "sys.module/str";
+require: "sys.module/math" as math;
+require: "sys.module/time";
+require: "sys.module/os";
+require: "asserts.module";
+require: "errors.module";
+
+begin: (void) void ->> .Err
+  var error = call: Error::new("library test failed");
+  var text = "  Hello, World  ";
+  var trimmed = call: text::trim();
+  call: print(f"[{trimmed}] {call: trimmed::length()}");
+  call: print(call: trimmed::upper());
+  call: print(call: trimmed::replace("o", "0"));
+  call: print(call: trimmed::slice(0, 5));
+  call: print(call: trimmed::find("World"));
+  call: print(call: trimmed::find("nope"));
+  call: print(call: trimmed::charAt(1));
+  call: print(call: trimmed::startsWith("Hell"));
+  call: print("b" > "a");
+  var list = "a,b,,c";
+  var parts = call: list::split(",");
+  call: print(parts);
+  call: print(call: parts::join("-"));
+
+  var numbers = @{5, 3, 9, 1};
+  call: numbers::sort();
+  call: print(numbers);
+  call: numbers::reverse();
+  call: numbers::push(7);
+  call: print(call: numbers::pop() + call: numbers::length());
+  call: print(call: numbers::contains(9));
+  call: print(call: numbers::slice(1, 3));
+  call: numbers::set(0, 100);
+  numbers[1] += 5;
+  call: print(numbers);
+  call: parts::sort();
+  call: print(parts);
+  var pair .uint8[=2] = @{1, 2};
+  call: print(pair[1]);
+  var grid = @{@{1, 2}, @{3, 4}};
+  grid[1][0] = 30;
+  call: print(grid);
+
+  call: print(call: math::sqrt(16));
+  call: print(call: math::pow(2, 10));
+  call: print(call: math::FATAL_toInt(3.99));
+  call: print(call: math::max(2, 3.5));
+  var dice = call: math::randomInt(1, 7);
+  call: print(dice >= 1 && dice < 7);
+
+  var before = call: monotonic();
+  call: sleep(5);
+  call: print(call: monotonic() - before >= 5000000);
+
+  call: UNSAFE_writeFile("antro_test.txt", "one\ntwo") -> eject_on error;
+  call: UNSAFE_appendFile("antro_test.txt", "\nthree") -> eject_on error;
+  call: print(call: UNSAFE_readFile("antro_test.txt") -> eject_on error);
+  call: UNSAFE_deleteFile("antro_test.txt") -> eject_on error;
+  call: print(call: fileExists("antro_test.txt"));
+  call: UNSAFE_readFile("antro_test.txt") -> eject_on error -> use {
+    call: print(error:context:cause);
+  };
+  call: UNSAFE_assertEqual(1 + 1, 2) -> eject_on error;
+  call: print(call: args());
+  call: UNSAFE_assertTrue(false, "the end") -> eject_on error;
+end;

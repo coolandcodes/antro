@@ -1,0 +1,7 @@
+# mode: dev
+# expect: Expected '{' after `export`
+require: "sys.module/io";
+require: "sys.module/str";
+require: "errors.module";
+def: f() void { };
+export: f;

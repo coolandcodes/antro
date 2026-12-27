@@ -1,0 +1,4 @@
+leaving `UNSAFE_convertToFactor(...)` function
+Program crashed - could not factor value by 2
+A fatal error occurred
+exit 2

@@ -1,8 +1,8 @@
 package com.codedev.antro.compiler.frontend.ast.rules;
 
 import java.util.List;
-import java.util.Collections;
 
+import com.codedev.antro.compiler.frontend.lexer.Token;
 import com.codedev.antro.compiler.frontend.ast.vocabulary.Stmt;
 
 /*
@@ -13,18 +13,15 @@ import com.codedev.antro.compiler.frontend.ast.vocabulary.Stmt;
  */
 
 /**
- * 
+ * Represents a set of statements between braces.
  */
-public class Block extends Stmt {
-    private List<Stmt> stmts = Collections.emptyList();
+public final class Block extends Stmt {
+    private final Token token;
+    private final List<Stmt> statements;
 
-    /**
-     * Constructs a new Block of statements
-     * 
-     * @param statements the list of statements for a block.
-     */
-    public Block(List<Stmt> statements) {
-        this.stmts = statements;
+    public Block(Token token, List<Stmt> statements) {
+        this.token = token;
+        this.statements = List.copyOf(statements);
     }
 
     @Override
@@ -32,7 +29,16 @@ public class Block extends Stmt {
         return visitor.visitBlock(this);
     }
 
+    @Override
+    public Token getAnchor() {
+        return token;
+    }
+
+    public final Token getToken() {
+        return token;
+    }
+
     public final List<Stmt> getStatements() {
-        return stmts;
+        return statements;
     }
 }

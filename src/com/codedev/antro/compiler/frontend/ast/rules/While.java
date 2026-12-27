@@ -1,5 +1,6 @@
 package com.codedev.antro.compiler.frontend.ast.rules;
 
+import com.codedev.antro.compiler.frontend.lexer.Token;
 import com.codedev.antro.compiler.frontend.ast.vocabulary.Expr;
 import com.codedev.antro.compiler.frontend.ast.vocabulary.Stmt;
 
@@ -11,34 +12,38 @@ import com.codedev.antro.compiler.frontend.ast.vocabulary.Stmt;
  */
 
 /**
- * Represents a `while` block
+ * Represents a `while` loop.
  */
-public class While extends Stmt {
-    private final Expr cond;
-    private final Stmt body;
+public final class While extends Stmt {
+    private final Token token;
+    private final Expr condition;
+    private final Block body;
 
-    /**
-     * Constructs a new While block
-     * 
-     * @param condition the condition for the while loop.
-     * @param body the body of statements for the while loop.
-     */
-    public While(Expr condition, Stmt body) {
-        this.cond = condition;
+    public While(Token token, Expr condition, Block body) {
+        this.token = token;
+        this.condition = condition;
         this.body = body;
     }
 
-    // @HINT: It calls the specific visit method on the visitor intended for While nodes.
     @Override
     public <R> R accept(Stmt.Visitor<R> visitor) {
         return visitor.visitWhile(this);
     }
 
-    public final Expr getCondition() {
-        return cond.clone();
+    @Override
+    public Token getAnchor() {
+        return token;
     }
 
-    public final Stmt getBody() {
+    public final Token getToken() {
+        return token;
+    }
+
+    public final Expr getCondition() {
+        return condition;
+    }
+
+    public final Block getBody() {
         return body;
     }
 }

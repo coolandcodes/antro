@@ -1,0 +1,10 @@
+# mode: dev
+# expect: it leaves out B
+require: "sys.module/io";
+require: "sys.module/str";
+require: "errors.module";
+enum E { A, B };
+begin: (void) void
+  var e = E:A;
+  var t = match (e .E) { .E of A => 1 };
+end;

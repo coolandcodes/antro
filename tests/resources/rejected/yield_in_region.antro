@@ -1,0 +1,11 @@
+# mode: dev
+# expect: a fibre cannot yield between `synchronize_on` and `release_on`
+require: "sys.module/io";
+require: "sys.module/str";
+require: "errors.module";
+begin: (void) void
+  var x = 1;
+  synchronize_on: x;
+  yield_if_needed;
+  release_on: x;
+end;

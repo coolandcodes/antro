@@ -2,6 +2,7 @@ package com.codedev.antro.compiler.frontend.ast.rules;
 
 import java.util.List;
 
+import com.codedev.antro.compiler.frontend.lexer.Token;
 import com.codedev.antro.compiler.frontend.ast.vocabulary.Expr;
 import com.codedev.antro.compiler.frontend.ast.vocabulary.Stmt;
 
@@ -13,27 +14,32 @@ import com.codedev.antro.compiler.frontend.ast.vocabulary.Stmt;
  */
 
 /**
- * Represents a set of expressions that are located within a block.
+ * Represents an expression used as a statement (e.g., `x += 5;`, `call: f();`).
  */
-public class ExpressionSet extends Stmt {
-    private final List<Expr> exprsns;
+public final class ExpressionSet extends Stmt {
+    private final Token token;
+    private final List<Expr> expressions;
 
-    /**
-     * Constructs a new ExpressioSet
-     * 
-     * @param expressions
-     */
-    public ExpressionSet(Expr expressions) {
-        this.exprsns = expressions;
+    public ExpressionSet(Token token, List<Expr> expressions) {
+        this.token = token;
+        this.expressions = List.copyOf(expressions);
     }
 
-    // @HINT: It calls the specific visit method on the visitor intended for ExpressionSet nodes.
     @Override
     public <R> R accept(Stmt.Visitor<R> visitor) {
         return visitor.visitExpressionSet(this);
     }
 
-    public final List<Expr> getExpressions () {
-        return exprsns;
+    @Override
+    public Token getAnchor() {
+        return token;
+    }
+
+    public final Token getToken() {
+        return token;
+    }
+
+    public final List<Expr> getExpressions() {
+        return expressions;
     }
 }
