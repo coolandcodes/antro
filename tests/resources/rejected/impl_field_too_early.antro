@@ -1,0 +1,7 @@
+# mode: dev
+# expect: the field `age` may not have a value here
+require: "sys.module/io";
+impl One { init (void) void { call: print(self:age); priv |> age = 1; } };
+begin: (void)
+  call: print("x");
+end;

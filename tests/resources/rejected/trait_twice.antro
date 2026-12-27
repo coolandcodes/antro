@@ -1,0 +1,8 @@
+# mode: dev
+# expect: the trait `Walks` is listed twice
+require: "sys.module/io";
+trait Walks { walk (void) .int };
+impl One on Walks, Walks { publ |> self&: walk (void) .int { retn 1; } };
+begin: (void)
+  call: print("x");
+end;

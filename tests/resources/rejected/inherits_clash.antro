@@ -1,0 +1,15 @@
+# mode: dev
+# expect: `name` comes from more than one parent: `Base` and `More`
+require: "sys.module/io";
+trait Walks { walk (void) .int };
+impl abstract Base on Walks {
+  init ($age .int) void { priv |> age = $age; }
+  publ |> self&: walk (void) .int { retn self:age; }
+  publ |> self&: name (void) .str { retn "base"; }
+  priv |> self&: hidden (void) .int { retn 1; }
+};
+impl abstract More { publ |> self&: name (void) .str { retn "more"; } };
+impl One on Base, More { inherits { name }; init (void) void { call: super::init(1); } };
+begin: (void)
+  call: print("x");
+end;

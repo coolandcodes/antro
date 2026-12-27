@@ -1,0 +1,7 @@
+# mode: dev
+# expect: Expected [variable name] where 'super' is found
+require: "sys.module/io";
+begin: (void)
+  var super = 1;
+  call: print(super);
+end;

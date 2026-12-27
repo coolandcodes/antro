@@ -20,14 +20,19 @@ import com.codedev.antro.compiler.frontend.ast.vocabulary.Stmt;
  */
 public final class Function extends Stmt {
     private final Token name;
+    private final List<TypeParameter> typeParameters;
     private final List<Parameter> parameters;
     private final ReturnSignature returnSignature;
     private final Block body;
     private final boolean global;
     private final boolean effectMarked;
 
-    public Function(Token name, List<Parameter> parameters, ReturnSignature returnSignature, Block body, boolean global, boolean effectMarked) {
+    public Function(
+        Token name, List<TypeParameter> typeParameters, List<Parameter> parameters, ReturnSignature returnSignature, Block body,
+        boolean global, boolean effectMarked
+    ) {
         this.name = name;
+        this.typeParameters = List.copyOf(typeParameters);
         this.parameters = List.copyOf(parameters);
         this.returnSignature = returnSignature;
         this.body = body;
@@ -47,6 +52,11 @@ public final class Function extends Stmt {
 
     public final Token getName() {
         return name;
+    }
+
+    /** Empty unless the function is generic. */
+    public final List<TypeParameter> getTypeParameters() {
+        return typeParameters;
     }
 
     public final List<Parameter> getParameters() {

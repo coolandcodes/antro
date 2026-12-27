@@ -70,4 +70,10 @@ public final class CompilationUnit {
         }
         return false;
     }
+
+    /** Whether a name is in the list itself, and not only covered by `*`. */
+    public boolean exportsByName(String name) {
+        return program.getExport() != null
+            && program.getExport().getItems().stream().anyMatch(item -> item.getImage().equals(name));
+    }
 }

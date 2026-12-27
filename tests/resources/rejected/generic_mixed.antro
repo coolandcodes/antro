@@ -1,0 +1,9 @@
+# mode: dev
+# expect: argument 2 is `.str`, but this value is `.int`
+require: "sys.module/io";
+def: same<T>(a T, b T) T { retn a; };
+begin: (void)
+  var one .int = 1;
+  var text .str = "a";
+  call: print(call: same(text, one));
+end;

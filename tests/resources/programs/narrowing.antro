@@ -1,0 +1,39 @@
+require: "sys.module/io";
+require: "sys.module/str";
+
+struct Node { name .str, next &.Node };
+
+def: lengthOf(text &.str) .int {
+  if (text == null || call: text::length() == 0) { retn -1; }
+  const known .str = text;
+  retn call: known::length();
+};
+
+def: last(start .Node) .Node {
+  var node .Node = start;
+  while (true) {
+    const next = node:next;
+    if (next == null) { retn node; }
+    node = next;
+  }
+};
+
+def: either(a &.str, b &.str) .str {
+  var result = a;
+  if (!(result != null)) { result = b; }
+  if (result != null && result != "skip") { retn result; }
+  result = "nothing";
+  retn result;
+};
+
+begin: (void)
+  call: print(call: lengthOf(null));
+  call: print(call: lengthOf("seven"));
+  const third = Node[name = "third", next = null];
+  const second = Node[name = "second", next = third];
+  const tail = call: last(Node[name = "first", next = second]);
+  call: print(tail:name);
+  call: print(call: either(null, "b"));
+  call: print(call: either("skip", "b"));
+  call: print(call: either(null, null));
+end;

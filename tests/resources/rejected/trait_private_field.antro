@@ -1,0 +1,8 @@
+# mode: dev
+# expect: `isOld` is part of the trait `Aged`, so it is always `publ`
+require: "sys.module/io";
+trait Aged { isOld .bool };
+impl One on Aged { init (void) void { priv |> isOld = true; } };
+begin: (void)
+  call: print("x");
+end;

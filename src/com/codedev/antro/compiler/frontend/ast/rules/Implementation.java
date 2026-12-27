@@ -19,13 +19,15 @@ import com.codedev.antro.compiler.frontend.ast.vocabulary.Stmt;
 public final class Implementation extends Stmt {
     private final Token name;
     private final boolean isAbstract;
-    private final Token traitName;
+    private final List<Token> parentNames;
+    private final List<Token> inheritedNames;
     private final List<ImplementationItem> items;
 
-    public Implementation(Token name, boolean isAbstract, Token traitName, List<ImplementationItem> items) {
+    public Implementation(Token name, boolean isAbstract, List<Token> parentNames, List<Token> inheritedNames, List<ImplementationItem> items) {
         this.name = name;
         this.isAbstract = isAbstract;
-        this.traitName = traitName;
+        this.parentNames = List.copyOf(parentNames);
+        this.inheritedNames = List.copyOf(inheritedNames);
         this.items = List.copyOf(items);
     }
 
@@ -47,9 +49,14 @@ public final class Implementation extends Stmt {
         return isAbstract;
     }
 
-    /** Can be null. */
-    public final Token getTraitName() {
-        return traitName;
+    /** The traits and abstract implementations after `on`. */
+    public final List<Token> getParentNames() {
+        return parentNames;
+    }
+
+    /** The names (or `*`) in the `inherits` block. */
+    public final List<Token> getInheritedNames() {
+        return inheritedNames;
     }
 
     public final List<ImplementationItem> getItems() {

@@ -3,9 +3,7 @@ package com.codedev.antro.compiler.entry.cli;
 import com.codedev.antro.compiler.backend.codegen.LlvmIRComposer;
 import com.codedev.antro.compiler.backend.codegen.NativeBuilder;
 
-import com.codedev.antro.compiler.frontend.analysis.DefiniteAssignment;
 import com.codedev.antro.compiler.frontend.analysis.EffectAnalyzer;
-import com.codedev.antro.compiler.frontend.analysis.SafeReturn;
 import com.codedev.antro.compiler.frontend.modules.CompilationUnit;
 import com.codedev.antro.compiler.frontend.modules.ModuleLoader;
 import com.codedev.antro.compiler.frontend.modules.RuntimeLibrary;
@@ -14,6 +12,12 @@ import com.codedev.antro.compiler.frontend.typing.DiagnosticBag;
 import com.codedev.antro.compiler.frontend.typing.SemanticModel;
 import com.codedev.antro.compiler.frontend.typing.TypeChecker;
 import com.codedev.antro.compiler.frontend.typing.TypeDiagnostic;
+
+import com.codedev.antro.compiler.middle.analysis.FlowChecker;
+import com.codedev.antro.compiler.middle.lowering.AstLowering;
+import com.codedev.antro.compiler.middle.mir.MirModule;
+import com.codedev.antro.compiler.middle.mir.MirPrinter;
+import com.codedev.antro.compiler.middle.optimize.Optimizer;
 
 import picocli.CommandLine;
 import picocli.CommandLine.Command;
@@ -56,6 +60,12 @@ public class Main implements Callable<Integer> {
 
     @Option(names = {"--emit-ir"}, description = "Stop after writing the LLVM IR (.ll) file.")
     private boolean emitIrOnly;
+
+    @Option(names = {"--emit-mir"}, description = "Print the mid-level IR and stop.")
+    private boolean emitMirOnly;
+
+    @Option(names = {"-O", "--optimize"}, negatable = true, description = "Run the optimizer (default: only with --build-mode=prod).")
+    private Boolean optimize;
 
     @Option(names = {"--clang"}, defaultValue = "clang", description = "The clang to build with (default: clang).")
     private String clang;
@@ -111,7 +121,7 @@ public class Main implements Callable<Integer> {
             return 1;
         }
 
-        // @INFO: [Lexer -> Parser -> Scope and types -> Definite assignment -> Safe return -> Effects -> LLVM IR -> clang]
+        // @INFO: [Lexer -> Parser -> Scope and types -> Effects -> Mid-level IR -> Flow checks -> Optimizer -> LLVM IR -> clang]
 
         DiagnosticBag diagnostics = new DiagnosticBag();
         RuntimeLibrary library = new RuntimeLibrary();
@@ -125,15 +135,22 @@ public class Main implements Callable<Integer> {
             return 1;
         }
 
-        SemanticModel model = null;
+        MirModule program = null;
         if (!diagnostics.hasErrors()) {
-            model = new TypeChecker(units, library, mode, diagnostics).check();
-            /* @HINT: The later stages rely on every name and type being known */
-            if (!diagnostics.hasErrors()) {
-                new DefiniteAssignment(model, diagnostics).check();
-                new SafeReturn(model, diagnostics).check();
-            }
+            SemanticModel model = new TypeChecker(units, library, mode, diagnostics).check();
+            boolean isTyped = !diagnostics.hasErrors();
             new EffectAnalyzer(model, mode, diagnostics).check();
+
+            /* @HINT: The later stages rely on every name and type being known */
+            if (isTyped) {
+                try {
+                    program = new AstLowering().lower(units, model);
+                } catch (UnsupportedOperationException ex) {
+                    System.err.println("Failed to generate code: " + ex.getMessage());
+                    return 1;
+                }
+                new FlowChecker(program, diagnostics).check();
+            }
         }
 
         for (TypeDiagnostic diagnostic : diagnostics.getAll()) {
@@ -146,13 +163,20 @@ public class Main implements Callable<Integer> {
             return 1;
         }
 
+        boolean isOptimized = optimize != null ? optimize : mode.isProduction();
+        new Optimizer(program, library, isOptimized).run();
+        if (emitMirOnly) {
+            System.out.print(MirPrinter.print(program));
+            return 0;
+        }
+
         String buildName = getFileNameWithoutExtension(file);
         Path executable = output != null ? output : Path.of(executableName(file, buildName));
         Path irFile = output != null ? output.resolveSibling(output.getFileName() + ".ll") : Path.of(buildName + ".ll");
         boolean canRun;
 
         try (LlvmIRComposer composer = new LlvmIRComposer(buildName)) {
-            canRun = composer.generateFrom(units, model);
+            canRun = composer.generateFrom(program);
             composer.verifyAndEmitIR(irFile.toString());
         } catch (UnsupportedOperationException | IllegalStateException ex) {
             System.err.println("Failed to generate code: " + ex.getMessage());
@@ -167,7 +191,7 @@ public class Main implements Callable<Integer> {
 
         /* @HINT: Compile IR to native executable with clang */
         try {
-            int clangExit = new NativeBuilder(clang, mode.isProduction()).build(irFile, executable);
+            int clangExit = new NativeBuilder(clang, isOptimized, program.usesActors()).build(irFile, executable);
             if (clangExit != 0) {
                 System.err.println("code generation for executable failed with exit code " + clangExit);
             }

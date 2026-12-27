@@ -1,0 +1,14 @@
+# mode: dev
+# expect: `Base` is abstract, so `new` cannot make a value of it
+require: "sys.module/io";
+trait Walks { walk (void) .int };
+impl abstract Base on Walks {
+  init ($age .int) void { priv |> age = $age; }
+  publ |> self&: walk (void) .int { retn self:age; }
+  publ |> self&: name (void) .str { retn "base"; }
+  priv |> self&: hidden (void) .int { retn 1; }
+};
+begin: (void)
+  var it .Walks = call: Base::new(23);
+  call: print(call: it::walk());
+end;

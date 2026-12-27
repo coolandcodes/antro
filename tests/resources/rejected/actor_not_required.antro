@@ -1,0 +1,7 @@
+# mode: dev
+# expect: add `require: "actors.module";` at the top
+require: "sys.module/io";
+impl One on Actor { init (void) void { priv |> x = 1; } };
+begin: (void)
+  call: print("x");
+end;

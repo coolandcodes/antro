@@ -1,0 +1,7 @@
+# mode: dev
+# expect: this is in `add<.bool>`, for the call at
+require: "sys.module/io";
+def: add<T>(a T, b T) T { retn a + b; };
+begin: (void)
+  call: print(call: add(true, false));
+end;

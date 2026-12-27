@@ -1,0 +1,8 @@
+# mode: dev
+# expect: `One` is not abstract, so `Two` cannot inherit from it
+require: "sys.module/io";
+impl One { init (void) void { priv |> x = 1; } };
+impl Two on One { };
+begin: (void)
+  call: print("x");
+end;

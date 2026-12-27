@@ -1,0 +1,20 @@
+13
+14
+@{ready, add 5, add -2, add 1}
+not enough left
+-1
+10
+2
+position 7 is outside an array of 2
+-7
+0
+@{1, 7}
+@{1, 99}
+@{1, 7, 8}
+20
+42
+4999950000
+20
+2
+Grace
+exit 0

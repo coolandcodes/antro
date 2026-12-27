@@ -1,0 +1,154 @@
+require: "actors.module";
+require: "sys.module/io";
+require: "sys.module/time";
+require: "sys.module/os";
+require: "errors.module";
+
+struct Point { x .int, y .int };
+enum State { publ EMPTY, publ FULL ({ level .int }) };
+
+impl Store on Actor {
+  init ($size .int) void {
+    priv |> big .long[] = @{};
+    priv |> small .int[] = @{ 3, 1, 2 };
+    priv |> point = Point[x = 1, y = 2];
+    priv |> points .Point[] = @{};
+    priv |> bag .any = "start";
+    priv |> state .State = State:EMPTY;
+    priv |> note &.str = null;
+    for (i in 0..$size) { call: self:big::push(i); }
+    for (i in 0..50) { call: self:points::push(Point[x = i, y = i]); }
+  }
+
+  # Changes a bit of everything
+  priv |> self&: change (by .int) void {
+    self:big[0] = by;
+    self:big[5000] += by;
+    self:big[9999] = by;
+    call: self:big::push(by);
+    call: self:small::sort();
+    call: self:small::pop();
+    call: self:small::set(0, by);
+    self:point:x += by;
+    self:points[7]:y = by;
+    self:points[8] = Point[x = by, y = by];
+    self:bag = @{ by };
+    self:state = State:FULL[level = by];
+    self:note = f"changed {by}";
+  }
+
+  publ |> self&: update (by .int) void { call: self::change(by); }
+
+  publ |> self&: FATAL_break (by .int) void {
+    call: self::change(by);
+    call: self::change(by + 1);
+    call: self:small::reverse();
+    var none .int[] = @{};
+    call: none::pop();
+  }
+
+  publ |> self&: describe (void) .str {
+    const big = self:big;
+    const numbers = f"{big[0]} {big[5000]} {big[9999]} {call: big::length()}";
+    const p = self:point;
+    const seven = self:points[7];
+    const eight = self:points[8];
+    retn f"{numbers} | {self:small} | {p:x} {p:y} | {seven:y} {eight:x} | {self:bag} | {self:state} | {self:note}";
+  }
+};
+
+impl Weak on Actor {
+  init ($fine .bool) void {
+    priv |> hits = 0;
+    if (!$fine) {
+      var error = call: Error::new("cannot start");
+      panic_on error;
+    }
+  }
+  publ |> self&: FATAL_fail (void) void { self:hits++; var e = call: Error::new("weak"); panic_on e; }
+  publ |> self&: getHits (void) .int { retn self:hits; }
+};
+
+impl Twin on Actor {
+  init (void) void { priv |> other &.Twin = null; priv |> caught = 0; }
+  publ |> self&: meet (other .Twin) void { self:other = other; }
+  publ |> self&: start (void) void {
+    const other = self:other;
+    var error = call: Error::new("circle");
+    if (other != null) {
+      var _n = call: other::UNSAFE_poke() -> eject_on error -> use { self:caught++; retn 0; };
+    }
+  }
+  publ |> self&: UNSAFE_poke (void) .int ->> .Err {
+    const other = self:other;
+    var error = call: Error::new("circle");
+    if (other == null) { eject_on error; }
+    retn call: other::UNSAFE_value() -> eject_on error;
+  }
+  publ |> self&: UNSAFE_value (void) .int ->> .Err {
+    var error = call: Error::new("no value");
+    if (self:caught < 0) { eject_on error; }
+    retn 1;
+  }
+};
+
+impl Writer on Actor {
+  init ($path .str) void { priv |> path = $path; }
+  publ |> self&: FATAL_save (text .str) .str {
+    call: FATAL_writeFile(self:path, text);
+    call: FATAL_appendFile(self:path, "!");
+    const saved = call: FATAL_readFile(self:path);
+    call: FATAL_deleteFile(self:path);
+    retn saved;
+  }
+};
+
+begin: (void)
+  const store = call: Store::spawn(10000);
+  call: print(call: store::describe());
+  call: store::FATAL_break(5);
+  call: print(call: store::describe());
+  call: store::update(6);
+  call: print(call: store::describe());
+  call: store::FATAL_break(7);
+  call: store::FATAL_break(8);
+  call: print(call: store::describe());
+  call: store::update(9);
+  call: print(call: store::describe());
+
+  const weak = call: Weak::spawn(true);
+  for (_i in 0..4) { call: weak::FATAL_fail(); }
+  call: print(call: weak::getHits());
+  call: weak::FATAL_fail();
+  call: weak::FATAL_fail();
+
+  var rounds = 0;
+  for (_i in 0..200) {
+    const one = call: Twin::spawn();
+    const two = call: Twin::spawn();
+    call: one::meet(two);
+    call: two::meet(one);
+    call: one::start();
+    call: two::start();
+    var error = call: Error::new("no value");
+    rounds += call: one::UNSAFE_value() -> eject_on error -> use { retn 0; };
+    rounds += call: two::UNSAFE_value() -> eject_on error -> use { retn 0; };
+  }
+  call: print(rounds);
+
+  const writer = call: Writer::spawn("actors_recovery.tmp");
+  call: print(call: writer::FATAL_save("saved"));
+
+  const before = call: monotonic();
+  call: sleep(20);
+  call: print(call: monotonic() - before >= 20000000);
+  call: print(call: fiber_cpu_time() > 0);
+
+  defer {
+    pause (caught) {
+      call: print("start failed: " + caught:message);
+    };
+  }
+  const other = call: Weak::spawn(false);
+  call: print(call: other::getHits());
+end;

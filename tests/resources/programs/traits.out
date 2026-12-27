@@ -1,0 +1,19 @@
+walk, Gideon Omah
+ready at speed 12
+Gideon Omah! old=false
+60
+61
+Gideon Omah!! old=true
+3
+31
+beep Ada 1
+Gideon Omah!! greets Ada, child secret, parent secret
+beep Ada 2
+walk, Gideon Omah
+walk failed: too young
+ready at speed 3
+walk, Gideon Omah
+too young
+Robot
+beep again 3
+exit 0

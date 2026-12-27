@@ -1,0 +1,8 @@
+# mode: dev
+# expect: `One` inherits from itself
+require: "sys.module/io";
+impl abstract One on Two { };
+impl abstract Two on One { };
+begin: (void)
+  call: print("x");
+end;

@@ -1,0 +1,133 @@
+require: "actors.module";
+require: "sys.module/io";
+require: "sys.module/str";
+require: "sys.module/time";
+require: "errors.module";
+
+struct Entry { name .str, scores .int[] };
+
+trait Tally { total (void) .int };
+
+impl Counter on Actor, Tally {
+  init ($start .int) void {
+    priv |> count = $start;
+    priv |> log .str[] = @{};
+  }
+
+  entry (self&) { call: self:log::push("ready"); }
+
+  publ |> self&: add (amount .int) void {
+    self:count += amount;
+    call: self:log::push(f"add {amount}");
+  }
+
+  publ |> self&: total (void) .int { retn self:count; }
+  publ |> self&: history (void) .str[] { retn self:log; }
+
+  # Changes the state first and panics afterwards, so the change has to be undone
+  publ |> self&: FATAL_spoil (amount .int) void {
+    self:count += 1000;
+    call: self:log::push("spoiled");
+    var error = call: Error::new(f"cannot add {amount}");
+    panic_on error;
+  }
+
+  publ |> self&: UNSAFE_take (amount .int) .int ->> .Err {
+    var error = call: Error::new("not enough left");
+    if (amount > self:count) { eject_on error; }
+    self:count -= amount;
+    retn self:count;
+  }
+
+  publ |> self&: FATAL_ask (amount .int) .int ->> .Err {
+    self:count = 0;
+    var numbers = @{ 1, 2 };
+    retn numbers[amount];
+  }
+};
+
+# Asks another actor while it works on a message of its own
+impl Relay on Actor {
+  init ($target .Counter, $entry .Entry) void {
+    priv |> target = $target;
+    priv |> entry = $entry;
+  }
+
+  publ |> self&: forward (amount .int) .int {
+    call: self:target::add(amount);
+    retn call: self:target::total();
+  }
+
+  publ |> self&: score (points .int) .Entry {
+    call: self:entry:scores::push(points);
+    retn self:entry;
+  }
+
+  publ |> self&: slow (value .int) .int {
+    call: sleep(5);
+    retn value * 2;
+  }
+
+  publ |> self&: work (turns .int) .long {
+    var sum .long = 0;
+    for (i in 0..turns) { sum += i; }
+    retn sum;
+  }
+};
+
+def: read(tally .Tally) .int { retn call: tally::total(); };
+
+begin: (void)
+  const counter = call: Counter::spawn(10);
+  call: counter::add(5);
+  call: counter::add(-2);
+  call: print(call: counter::total());
+
+  call: counter::FATAL_spoil(3);
+  call: counter::add(1);
+  call: print(call: counter::total());
+  call: print(call: counter::history());
+
+  var error = call: Error::new("could not take");
+  const left = call: counter::UNSAFE_take(100) -> eject_on error -> use {
+    call: print(error:context:cause);
+    retn -1;
+  };
+  call: print(left);
+  call: print(call: counter::UNSAFE_take(4) -> eject_on error -> use { retn -1; });
+  call: print(call: counter::FATAL_ask(1) -> eject_on error -> use { retn -1; });
+  const failed = call: counter::FATAL_ask(7) -> eject_on error -> use {
+    const cause = error:context:cause;
+    call: print(call: cause::slice(0, 35));
+    retn -7;
+  };
+  call: print(failed);
+  call: print(call: counter::total());
+
+  # What goes to another actor is a copy
+  var entry .Entry = [name = "Ada", scores = @{ 1 }];
+  const relay = call: Relay::spawn(counter, entry);
+  call: entry:scores::push(99);
+  const answer = call: relay::score(7);
+  call: print(answer:scores);
+  call: print(entry:scores);
+  call: answer:scores::push(1);
+  const second = call: relay::score(8);
+  call: print(second:scores);
+
+  call: print(call: relay::forward(20));
+  call: print(call: relay::slow(21));
+  call: print(call: relay::work(100000));
+  call: print(call: read(counter));
+
+  # An ordinary object of the same implementation
+  const object = call: Counter::new(1);
+  call: object::add(1);
+  call: print(call: read(object));
+
+  synchronize_on: entry;
+  entry:name = "Grace";
+  release_on: entry;
+  yield_if_needed;
+  call: print(entry:name);
+end;

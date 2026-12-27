@@ -1,0 +1,18 @@
+package: "actors.module";
+
+# An implementation that lists this trait after `on` is an actor:
+#
+#   impl Counter on Actor { ... };
+#
+#   var counter = call: Counter::spawn(0);  # starts an actor with a mailbox of its own
+#   call: counter::add(5);                  # sends it a message
+#   var object = call: Counter::new(0);     # makes an ordinary object
+#
+# The runtime handles one message at a time, and restarts an actor that panics 
+# with the state that it had before the message.
+trait Actor { };
+
+# The same as a parent, for implementations that already inherit from others.
+impl abstract BaseActor on Actor { };
+
+export { .Actor, .BaseActor };

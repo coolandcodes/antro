@@ -1,0 +1,10 @@
+# mode: dev
+# expect: an actor cannot use the global `shared`, because other actors could change it
+require: "sys.module/io";
+require: "actors.module";
+const shared .int[] = @{};
+def: record(n .int) void { call: shared::push(n); };
+impl Logger on Actor { publ |> self&: note (n .int) void { call: record(n); } };
+begin: (void)
+  call: print("x");
+end;

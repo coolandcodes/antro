@@ -1,0 +1,12 @@
+0 5000 9999 10000 | @{3, 1, 2} | 1 2 | 7 8 | start | State:EMPTY | null
+0 5000 9999 10000 | @{3, 1, 2} | 1 2 | 7 8 | start | State:EMPTY | null
+6 5006 6 10001 | @{6, 2} | 7 2 | 6 6 | @{6} | State:FULL | changed 6
+6 5006 6 10001 | @{6, 2} | 7 2 | 6 6 | @{6} | State:FULL | changed 6
+9 5015 9 10002 | @{9} | 16 2 | 9 9 | @{9} | State:FULL | changed 9
+0
+400
+saved!
+true
+true
+start failed: cannot start
+exit 0

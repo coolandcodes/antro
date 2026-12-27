@@ -1,8 +1,0 @@
-# mode: dev
-# expect: cannot be compiled yet; it needs fibres
-require: "sys.module/io";
-require: "sys.module/str";
-require: "errors.module";
-begin: (void) void
-  yield_if_needed;
-end;

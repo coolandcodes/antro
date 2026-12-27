@@ -1,0 +1,10 @@
+# mode: dev
+# expect: `One` is exported and passes on everything that its parents have, now and later
+require: "sys.module/io";
+impl abstract Base { publ |> self&: name (void) .str { retn "base"; } };
+impl One on Base { inherits { * }; };
+begin: (void)
+  const one = call: One::new();
+  call: print(call: one::name());
+end;
+export { .One };

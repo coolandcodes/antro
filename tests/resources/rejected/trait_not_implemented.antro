@@ -1,0 +1,9 @@
+# mode: dev
+# expect: `One` does not implement the trait
+require: "sys.module/io";
+trait Walks { walk (void) .int };
+impl One { publ |> self&: walk (void) .int { retn 1; } };
+begin: (void)
+  var it .Walks = call: One::new();
+  call: print(call: it::walk());
+end;

@@ -43,11 +43,13 @@ import com.codedev.antro.compiler.frontend.typing.DiagnosticBag;
 public final class ModuleLoader {
 
     private static final int QUEUE_CAPACITY = 64;
+    private static final String STANDARD_LIBRARY = "/stdlib/";
 
     private final RuntimeLibrary library;
     private final DiagnosticBag diagnostics;
 
     private final Map<Path, CompilationUnit> loaded = new HashMap<>();
+    private final Map<String, CompilationUnit> standard = new HashMap<>();
     private final Map<String, List<String>> sources = new HashMap<>();
 
     // @INFO: A required file always comes before the files that require it
@@ -105,6 +107,14 @@ public final class ModuleLoader {
             return;
         }
 
+        /* @HINT: Modules of the standard library that are written in Antro are part of the compiler */
+        String standard = readStandardModule(path);
+        if (standard != null) {
+            CompilationUnit required = loadStandard(path, standard);
+            if (required != null) unit.getImports().add(new CompilationUnit.Import(alias, null, required));
+            return;
+        }
+
         Path folder = file.toAbsolutePath().getParent();
         Path target = folder.resolve(path + ".antro").normalize();
         if (!Files.isRegularFile(target)) {
@@ -122,6 +132,26 @@ public final class ModuleLoader {
         if (required != null) {
             unit.getImports().add(new CompilationUnit.Import(alias, null, required));
         }
+    }
+
+    private String readStandardModule(String path) throws IOException {
+        if (!path.matches("[A-Za-z0-9_]+(\\.module)?(/[A-Za-z0-9_]+)*")) return null;
+        try (java.io.InputStream stream = ModuleLoader.class.getResourceAsStream(STANDARD_LIBRARY + path + "/root.antro")) {
+            return stream == null ? null : new String(stream.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+        }
+    }
+
+    private CompilationUnit loadStandard(String path, String source) {
+        String displayName = "<antro>/" + path + "/root.antro";
+        if (standard.containsKey(path)) return standard.get(path);
+
+        List<String> lines = source.lines().toList();
+        sources.put(displayName, lines);
+        Program program = parse(source, displayName);
+        CompilationUnit unit = program == null ? null : new CompilationUnit(displayName, lines, program);
+        standard.put(path, unit);
+        if (unit != null) units.add(unit);
+        return unit;
     }
 
     /**

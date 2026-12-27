@@ -1,0 +1,8 @@
+# mode: dev
+# expect: `.One` has no function `fly`
+require: "sys.module/io";
+impl One { publ |> self&: walk (void) .int { retn 1; } };
+begin: (void)
+  const one = call: One::new();
+  call: one::fly();
+end;

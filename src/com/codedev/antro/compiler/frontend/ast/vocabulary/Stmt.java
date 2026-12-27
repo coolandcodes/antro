@@ -1,11 +1,12 @@
 package com.codedev.antro.compiler.frontend.ast.vocabulary;
 
 import com.codedev.antro.compiler.frontend.ast.rules.ExpressionSet;
+import com.codedev.antro.compiler.frontend.ast.rules.FieldDefinition;
 import com.codedev.antro.compiler.frontend.ast.rules.VariableDeclaration;
 import com.codedev.antro.compiler.frontend.ast.rules.Block;
 import com.codedev.antro.compiler.frontend.ast.rules.If;
 import com.codedev.antro.compiler.frontend.ast.rules.While;
-import com.codedev.antro.compiler.frontend.ast.rules.DoWhile;
+import com.codedev.antro.compiler.frontend.ast.rules.Dowhile;
 import com.codedev.antro.compiler.frontend.ast.rules.For;
 import com.codedev.antro.compiler.frontend.ast.rules.ForIn;
 import com.codedev.antro.compiler.frontend.ast.rules.Switch;
@@ -49,7 +50,7 @@ public abstract class Stmt implements Attribution {
         R visitBlock(Block stmt);
         R visitIf(If stmt);
         R visitWhile(While stmt);
-        R visitDoWhile(DoWhile stmt);
+        R visitDowhile(Dowhile stmt);
         R visitFor(For stmt);
         R visitForIn(ForIn stmt);
         R visitSwitch(Switch stmt);
@@ -63,6 +64,7 @@ public abstract class Stmt implements Attribution {
         R visitInvariants(Invariants stmt);
         R visitPause(Pause stmt);
         R visitSynchronize(Synchronize stmt);
+        R visitFieldDefinition(FieldDefinition stmt);
         R visitStruct(Struct stmt);
         R visitEnumeration(Enumeration stmt);
         R visitTrait(Trait stmt);

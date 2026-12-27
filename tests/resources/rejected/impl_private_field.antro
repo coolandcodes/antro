@@ -1,0 +1,8 @@
+# mode: dev
+# expect: the field `age` of `.One` cannot be used here
+require: "sys.module/io";
+impl One { init (void) void { priv |> age = 1; } };
+begin: (void)
+  const one = call: One::new();
+  call: print(one:age);
+end;

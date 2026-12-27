@@ -4,16 +4,20 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import java.util.List;
+
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
 import com.codedev.antro.compiler.frontend.ast.ExpressionSubTreePrinter;
 import com.codedev.antro.compiler.frontend.ast.contracts.concerns.ParseException;
+import com.codedev.antro.compiler.frontend.ast.rules.Implementation;
 import com.codedev.antro.compiler.frontend.ast.rules.Program;
 import com.codedev.antro.compiler.frontend.ast.rules.Switch;
 import com.codedev.antro.compiler.frontend.ast.vocabulary.Expr;
 import com.codedev.antro.compiler.frontend.lexer.LexemeQueue;
+import com.codedev.antro.compiler.frontend.lexer.Token;
 
 /*
  * Antro Compiler Project
@@ -52,7 +56,11 @@ class ParserTest {
         "i++                ~ (postfix++ i)",
         "S[a = 1]           ~ S[a=1]",
         "call: f()          ~ (call f)",
-        "call: x::push(1, 2) ~ (call x::push 1 2)"
+        "call: x::push(1, 2) ~ (call x::push 1 2)",
+        "call: make<.int>(1) ~ (call make<.int> 1)",
+        "call: x::map<.arr<.arr<.int>>>() ~ (call x::map<.arr<.arr<.int>>>)",
+        "call: super::init(1) ~ (call super::init 1)",
+        "call: super:Me::init(1) ~ (call super:Me::init 1)"
     })
     void groupsExpressions(String source, String expected) {
         assertEquals(expected, group(source));
@@ -69,6 +77,18 @@ class ParserTest {
         String plainLabel = "A", fieldLabel = "A:B";
         assertEquals(plainLabel, printer.print(statement.getCaseBranches().get(0).labels().get(0)));
         assertEquals(fieldLabel, printer.print(statement.getCaseBranches().get(1).labels().get(0)));
+    }
+
+    @Test
+    void readsTheParentsAndTheInheritedNamesOfAnImplementation() {
+        Program program = parserFor(
+            "impl Runner on Me, Fast { inherits { walk, name }; init ($a .int) void { priv |> a = $a; } };"
+        ).parseProgram();
+        Implementation runner = (Implementation) program.getDefinitions().get(0);
+
+        List<String> parents = List.of("Me", "Fast"), inherited = List.of("walk", "name");
+        assertEquals(parents, runner.getParentNames().stream().map(Token::getImage).toList());
+        assertEquals(inherited, runner.getInheritedNames().stream().map(Token::getImage).toList());
     }
 
     @Test

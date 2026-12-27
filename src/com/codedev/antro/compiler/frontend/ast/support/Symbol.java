@@ -19,6 +19,12 @@ public abstract class Symbol {
         FUNCTION,
         STRUCT,
         ENUM,
+        TRAIT,
+        IMPLEMENTATION,
+        /** What `T` stands for inside one copy of generic code. */
+        TYPE_PARAMETER,
+        /** A generic type or function, before its type parameters are known. */
+        GENERIC,
         /** A declaration that has already been reported as a problem. */
         INVALID
     }

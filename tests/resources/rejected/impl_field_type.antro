@@ -1,0 +1,7 @@
+# mode: dev
+# expect: the type of `items` cannot be told from this value
+require: "sys.module/io";
+impl One { init (void) void { priv |> items = null; } };
+begin: (void)
+  call: print("x");
+end;

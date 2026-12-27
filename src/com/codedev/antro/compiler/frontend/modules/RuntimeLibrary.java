@@ -47,6 +47,7 @@ public final class RuntimeLibrary {
     );
 
     private final Map<String, CallableTypeSymbol> functions = new HashMap<>();
+    private final Map<String, CallableTypeSymbol.RuntimeBinding> bindings = new HashMap<>();
     private final Set<String> moduleNames = new HashSet<>();
 
     public RuntimeLibrary() {
@@ -94,6 +95,8 @@ public final class RuntimeLibrary {
     private void define(
         String name, List<TypePiece> parameters, TypePiece result, boolean ejects, CallableTypeSymbol.RuntimeBinding binding
     ) {
+        bindings.putIfAbsent(binding.symbolName(), binding.fails()
+            ? new CallableTypeSymbol.RuntimeBinding(binding.moduleName(), binding.symbolName(), binding.effectful(), false, true) : binding);
         functions.put(name, new CallableTypeSymbol(name, parameters, result, ejects, null, null, binding));
     }
 
@@ -101,6 +104,18 @@ public final class RuntimeLibrary {
         TypePiece type = TYPES.get(text);
         if (type == null) throw new IllegalStateException("Unknown type in " + SIGNATURES + ": " + text);
         return type;
+    }
+
+    /** Whether a C function is known here and never starts a panic. */
+    public boolean isHarmless(String symbol) {
+        return bindings.containsKey(symbol) && !bindings.get(symbol).panics();
+    }
+
+    /** Whether a C function only works out a result from its arguments, apart from a possible panic. */
+    public boolean isPure(String symbol) {
+        CallableTypeSymbol.RuntimeBinding binding = bindings.get(symbol);
+        return binding != null && !binding.effectful() && !binding.fails() && !symbol.startsWith("antro_random")
+            && ("sys.module/str".equals(binding.moduleName()) || "sys.module/math".equals(binding.moduleName()));
     }
 
     public boolean hasModule(String name) {

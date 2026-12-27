@@ -15,6 +15,20 @@
 
 #include <stdint.h>
 
+/*
+ * @INFO: `antroc` sets this for programs that start actors. Every core then has
+ * a thread of its own, and what belongs to the fibre that runs is thread-local.
+ */
+#ifndef ANTRO_ACTORS
+#define ANTRO_ACTORS 0
+#endif
+
+#if ANTRO_ACTORS
+#define ANTRO_LOCAL _Thread_local
+#else
+#define ANTRO_LOCAL
+#endif
+
 /* @NOTE: The order is shared with `TypePiece.Kind` in the compiler. Change both together. */
 enum {
     ANTRO_TAG_NIL, ANTRO_TAG_BOOL, ANTRO_TAG_CHAR, ANTRO_TAG_UINT8, ANTRO_TAG_UINT16, ANTRO_TAG_UINT32,
@@ -49,24 +63,64 @@ typedef struct AntroErr {
     int32_t ejected;
 } AntroErr;
 
-/* @INFO: What every struct and enum value starts with */
+/* @INFO: A field that needs a copy of its own when the value goes to another actor. The tag is -1 for `.any`. */
+typedef struct AntroField {
+    int64_t offset;
+    int64_t tag;
+} AntroField;
+
+/* @NOTE: Written by `LlvmIRComposer.typeInfo`. Change both together. */
+typedef struct AntroType {
+    const AntroStr *name;
+    int64_t size;
+    const AntroField *fields;
+    int32_t fieldCount;
+    int32_t isActor; /* @HINT: the second word of such an object is its actor, or NULL */
+} AntroType;
+
+/* @INFO: What every struct, enum and object starts with */
 typedef struct AntroObject {
-    const AntroStr *typeName;
+    const AntroType *type;
+    void *actor; /* @HINT: only there when `type->isActor` is set */
 } AntroObject;
 
 typedef struct AntroEnum {
-    const AntroStr *typeName;
+    const AntroType *type;
     int64_t index;
     int64_t value;
     const AntroStr *itemName;
 } AntroEnum;
 
+/*
+ * @INFO: What stands in front of everything that can change, in programs with 
+ * actors. It lets an actor go back to the state it had before a message.
+ *
+ * @NOTE: `LlvmIRComposer.STAMP_OFFSET` depends on the size and on `stamp`.
+ */
+typedef struct AntroBlock {
+    void *shadow;    /* the state cache: the content after the last message that went well */
+    uint64_t stamp;  /* the message that made or last changed the block */
+    int64_t size;
+    uint64_t *marks; /* for a large block: a bit for every section that changed */
+} AntroBlock;
+
 /* @HINT: The error that is currently panicking, or NULL */
-extern AntroErr *antro_panicking;
+extern ANTRO_LOCAL AntroErr *antro_panicking;
+
+/* @HINT: The number of the message that the running actor works on, or 0 outside actors */
+extern ANTRO_LOCAL uint64_t antro_message;
+
+/* @HINT: How many calls and loop turns are left before the fibre lets others run */
+extern ANTRO_LOCAL int32_t antro_budget;
 
 void antro_start(int32_t argc, char **argv);
 void antro_stop(void);
+int32_t antro_run(void (*setUp)(void), int32_t (*begin)(void));
 void *antro_alloc(int64_t size);
+void *antro_alloc_block(int64_t size);
+void antro_out_of_memory(void);
+int64_t antro_monotonic(void);
+void antro_report_error(const char *title, AntroErr *error);
 
 AntroErr *antro_error_new(const AntroStr *message);
 void antro_eject(AntroErr *error, AntroErr *cause, AntroStr *note);
@@ -79,5 +133,19 @@ AntroArr *antro_arr_new(int32_t elementSize, int32_t elementTag, int64_t maximum
 void *antro_arr_at(AntroArr *array, int64_t position, const char *where);
 
 AntroStr *antro_to_str(const AntroAny *value);
+
+#if ANTRO_ACTORS
+
+/* @INFO: Defined in `antro_actors.c` */
+void antro_touch(void *block, int64_t from, int64_t length);
+int antro_offload(void (*work)(void *), void *data);
+int antro_fiber_sleep(int64_t milliseconds);
+#define ANTRO_TOUCH(block, from, length) antro_touch(block, from, length)
+
+#else
+
+#define ANTRO_TOUCH(block, from, length) ((void) 0)
+
+#endif
 
 #endif

@@ -74,6 +74,7 @@ public class Tokenizer {
         Map.entry("use", TokenType.USE),
         Map.entry("call", TokenType.CALL),
         Map.entry("new", TokenType.NEW),
+        Map.entry("super", TokenType.SUPER),
         Map.entry("export", TokenType.EXPORT),
         Map.entry("require", TokenType.REQUIRE),
         Map.entry("defer", TokenType.DEFER),

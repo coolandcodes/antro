@@ -14,12 +14,12 @@ import com.codedev.antro.compiler.frontend.ast.vocabulary.Stmt;
 /**
  * Represents a `do ... while` loop.
  */
-public final class DoWhile extends Stmt {
+public final class Dowhile extends Stmt {
     private final Token token;
     private final Block body;
     private final Expr condition;
 
-    public DoWhile(Token token, Block body, Expr condition) {
+    public Dowhile(Token token, Block body, Expr condition) {
         this.token = token;
         this.body = body;
         this.condition = condition;
@@ -27,7 +27,7 @@ public final class DoWhile extends Stmt {
 
     @Override
     public <R> R accept(Stmt.Visitor<R> visitor) {
-        return visitor.visitDoWhile(this);
+        return visitor.visitDowhile(this);
     }
 
     @Override

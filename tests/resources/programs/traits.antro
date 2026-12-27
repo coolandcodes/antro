@@ -1,0 +1,124 @@
+require: "sys.module/io";
+require: "errors.module";
+require: "asserts.module";
+
+struct Student { name .str, grade .char };
+
+trait Person {
+  inherits Student { name };
+
+  isOld .bool,
+  walk (void) void ->> .Err
+};
+
+trait Greeter {
+  greet (other .str) .str
+};
+
+# An abstract implementation is compiled again for every child
+impl abstract Me on Person {
+  init ($age .uint8) void {
+    priv |> age = $age;
+    publ |> isOld = $age > 60;
+    publ |> name = "Gideon Omah";
+  }
+
+  entry (self&) {
+    var error = call: Error::new("could not walk");
+    call: self::walk() -> eject_on error -> use {
+      call: print("walk failed: " + error:context:cause);
+    };
+  }
+
+  publ |> self&: walk (void) void ->> .Err {
+    call: print("walk, " + self:name);
+    if (self:age < 18) {
+      var tooYoung = call: Error::new("too young");
+      eject_on tooYoung;
+    }
+  }
+
+  publ |> self&: birthday (void) .uint8 {
+    self:age += 1;
+    self:isOld = self:age > 60;
+    retn self:age;
+  }
+
+  priv |> self&: secret (void) .str { retn "parent secret"; }
+  publ |> self&: tellParent (void) .str { retn call: self::secret(); }
+};
+
+impl Runner on Me, Greeter {
+  inherits { walk, name, isOld, birthday };
+
+  init ($age .uint8, $speed .int) void {
+    call: super::init($age);
+    priv |> speed = $speed;
+    priv |> laps .int[] = @{};
+  }
+
+  entry (self&) {
+    call: super::entry();
+    call: print(f"ready at speed {self:speed}");
+  }
+
+  # Both have a private `secret`; they do not clash
+  priv |> self&: secret (void) .str { retn "child secret"; }
+
+  publ |> self&: greet (other .str) .str {
+    retn f"{self:name} greets {other}, {call: self::secret()}, {call: self::tellParent()}";
+  }
+
+  publ |> self&: lap (time .int) .int {
+    call: self:laps::push(time);
+    retn call: self:laps::length();
+  }
+
+  publ |> self&: best (fallback .int) .int {
+    var low = fallback;
+    for (lap in self:laps) { if (lap < low) { low = lap; } }
+    retn low;
+  }
+};
+
+impl Robot on Greeter {
+  init (void) void { priv |> count = 0; }
+  publ |> self&: greet (other .str) .str {
+    self:count++;
+    retn f"beep {other} {self:count}";
+  }
+};
+
+def: introduce(who .Greeter, to .str) .str {
+  retn call: who::greet(to);
+};
+
+def: describe(person .Person) .str {
+  person:name = person:name + "!";
+  retn f"{person:name} old={person:isOld}";
+};
+
+begin: (void)
+  const runner = call: Runner::new(59, 12);
+  call: print(call: describe(runner));
+  call: print(call: runner::birthday());
+  call: print(call: runner::birthday());
+  call: print(call: describe(runner));
+  call: runner::lap(40);
+  call: runner::lap(31);
+  call: print(call: runner::lap(35));
+  call: print(call: runner::best(1000));
+
+  const robot .Greeter = call: Robot::new();
+  var greeters .Greeter[] = @{ robot, runner, robot };
+  for (one in greeters) { call: print(call: introduce(one, "Ada")); }
+
+  const child = call: Runner::new(9, 3);
+  var error = call: Error::new("no walk");
+  call: child::walk() -> eject_on error -> use { call: print(error:context:cause); };
+
+  var anything .any = robot;
+  call: print(call: getType(anything));
+  const back .Greeter = anything;
+  call: print(call: back::greet("again"));
+end;

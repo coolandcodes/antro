@@ -1,0 +1,7 @@
+# mode: dev
+# expect: the type `T` of `make` cannot be told from here
+require: "sys.module/io";
+def: make<T>(size .int) .int { retn size; };
+begin: (void)
+  call: print(call: make(3));
+end;

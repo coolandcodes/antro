@@ -1,0 +1,120 @@
+require: "actors.module";
+require: "sys.module/io";
+require: "sys.module/time";
+require: "errors.module";
+
+# Checks that the messages of every sender arrive in the order of sending
+impl Sink on Actor {
+  init (void) void {
+    priv |> last .int[] = @{};
+    priv |> count = 0;
+    priv |> wrong = 0;
+    for (_i in 0..64) { call: self:last::push(-1); }
+  }
+
+  publ |> self&: put (from .int, number .int) void {
+    if (number != self:last[from] + 1) { self:wrong++; }
+    self:last[from] = number;
+    self:count++;
+    if (number % 97 == 50) { call: self::burn(400); }
+  }
+
+  priv |> self&: burn (turns .int) .long {
+    var sum .long = 0;
+    for (i in 0..turns) { sum += i * i; }
+    retn sum;
+  }
+
+  publ |> self&: received (void) .int { retn self:count; }
+  publ |> self&: mistakes (void) .int { retn self:wrong; }
+};
+
+impl Source on Actor {
+  init ($id .int, $sinks .Sink[]) void {
+    priv |> id = $id;
+    priv |> sinks = $sinks;
+    priv |> next = 0;
+  }
+
+  publ |> self&: step (times .int) void {
+    for (_i in 0..times) {
+      for (sink in self:sinks) { call: sink::put(self:id, self:next); }
+      self:next++;
+    }
+  }
+
+  publ |> self&: done (void) .int { retn self:next; }
+};
+
+impl Fragile on Actor {
+  init (void) void { priv |> calls = 0; }
+  publ |> self&: hit (void) .int {
+    self:calls++;
+    var empty .int[] = @{};
+    retn empty[0];
+  }
+  publ |> self&: count (void) .int { retn self:calls; }
+};
+
+impl Mirror on Actor {
+  init (void) void { priv |> other &.Mirror = null; }
+  publ |> self&: face (other .Mirror) void { self:other = other; }
+  publ |> self&: UNSAFE_look (depth .int) .int ->> .Err {
+    const other = self:other;
+    if (other == null) { retn depth; }
+    var error = call: Error::new("mirror");
+    retn call: other::UNSAFE_look(depth + 1) -> eject_on error;
+  }
+};
+
+impl Picky on Actor {
+  init ($size .int) void ->> .Err {
+    var error = call: Error::new(f"bad size {$size}");
+    if ($size < 0) { eject_on error; }
+    priv |> size = $size;
+  }
+  publ |> self&: getSize (void) .int { retn self:size; }
+};
+
+begin: (void)
+  var sinks .Sink[] = @{};
+  for (_i in 0..12) { call: sinks::push(call: Sink::spawn()); }
+  var sources .Source[] = @{};
+  for (i in 0..32) { call: sources::push(call: Source::spawn(i, sinks)); }
+  for (_round in 0..10) {
+    for (source in sources) { call: source::step(10); }
+  }
+  var sent = 0;
+  for (source in sources) { sent += call: source::done(); }
+  call: print(sent);
+
+  var received = 0;
+  var wrong = 0;
+  for (sink in sinks) {
+    received += call: sink::received();
+    wrong += call: sink::mistakes();
+  }
+  call: print(received);
+  call: print(wrong);
+
+  var error = call: Error::new("no");
+  const fragile = call: Fragile::spawn();
+  for (_i in 0..3) { var _n = call: fragile::count(); }
+  call: print(call: fragile::count());
+
+  const left = call: Mirror::spawn();
+  const right = call: Mirror::spawn();
+  call: left::face(right);
+  call: right::face(left);
+  const depth = call: left::UNSAFE_look(0) -> eject_on error -> use {
+    call: print("stopped a circle");
+    retn -1;
+  };
+  call: print(depth);
+
+  const picky = call: Picky::spawn(-3) -> eject_on error -> use {
+    call: print(error:context:cause);
+    retn call: Picky::spawn(3) -> eject_on error -> use { panic_on error; };
+  };
+  call: print(call: picky::getSize());
+end;

@@ -1,0 +1,70 @@
+require: "actors.module";
+require: "sys.module/io";
+require: "sys.module/time";
+
+# Measures what a message costs. Run it twice to see the price of the state cache:
+#
+#   ./actors                        with the cache
+#   ANTRO_STATE_CACHE=0 ./actors    without it (a panic then keeps half-made changes)
+
+struct Account { owner .str, balance .long, moves .int };
+
+impl Bank on Actor {
+  init ($size .int) void {
+    priv |> total .long = 0;
+    priv |> table .long[] = @{};
+    priv |> accounts .Account[] = @{};
+    for (i in 0..$size) { call: self:table::push(i); }
+    for (_i in 0..1000) { call: self:accounts::push(Account[owner = "x", balance = 0, moves = 0]); }
+  }
+
+  # Changes one field
+  publ |> self&: small (amount .int) void { self:total += amount; }
+
+  # Changes one struct and one element of a large array
+  publ |> self&: medium (at .int, amount .int) void {
+    const account = self:accounts[at % 1000];
+    account:balance += amount;
+    account:moves++;
+    self:table[at] += amount;
+  }
+
+  # Changes a hundred structs
+  publ |> self&: large (amount .int) void {
+    for (i in 0..100) {
+      const account = self:accounts[i * 7];
+      account:balance += amount;
+    }
+  }
+
+  publ |> self&: getTotal (void) .long { retn self:total; }
+};
+
+def: report(name .str, start .long, count .int) void {
+  const spent = call: monotonic() - start;
+  call: print(f"{name}: {spent / count} ns per message");
+};
+
+begin: (void)
+  const bank = call: Bank::spawn(100000);
+  var _t = call: bank::getTotal();
+
+  var start = call: monotonic();
+  for (_i in 0..1000000) { call: bank::small(1); }
+  _t = call: bank::getTotal();
+  call: report("one field", start, 1000000);
+
+  start = call: monotonic();
+  for (i in 0..1000000) { call: bank::medium(i % 100000, 1); }
+  _t = call: bank::getTotal();
+  call: report("one struct, one array element", start, 1000000);
+
+  start = call: monotonic();
+  for (_i in 0..50000) { call: bank::large(1); }
+  _t = call: bank::getTotal();
+  call: report("a hundred structs", start, 50000);
+
+  start = call: monotonic();
+  for (_i in 0..200000) { _t = call: bank::getTotal(); }
+  call: report("a question and its answer", start, 200000);
+end;

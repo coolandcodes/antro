@@ -1,8 +1,8 @@
 # antro
 
-A compiler and runtime project for an experimental programming language called _antro language_ which is still in development. This project is purely educational and full or experimentation (for now) as the language cannot be used for any industry work in its current form. Therefore, the sole aim of this project is to show and teach the skills required of designing computer languages and implementing them. In the future, it will have a different approach to problems that currently plaque very popular, mainstream languages like Go, Rust and Zig. _antro_ will feature hybrid architectures for its' type system and memory management system from languages like Zig, Go and Rust. For instance, a modern design for a **Hybrid Borrow Checker** with a prunned [CF graph](https://www.tutorialspoint.com/compiler_design/compiler_design_control_flow_graph.htm) + [SCIP code graph](https://sourcegraph.com/blog/announcing-scip) sidecar is already in the works. Also, _antro_ already spots it's own custom error model (known a **Error Ejection**) based off of Zigs' `try` keyword and Odins' `or_return` syntax semantics. _antro_ has a novel concurrency model based off of [**T.I.N.A**](https://github.com/pmbanugo/tina) which is a thread-per-core isolated shard with bounded limits making use of cooperative scheduling with stackful coroutines that take advantage of automatic cooperative multitasking and compiler-assisted + budget-based yielding (i.e. inserting scheduling points at specific locations within synchronous code so that a shard is never blocked while starving other tasks in the run queue). The most challenging issue with this concurrency model is splitting synchronous execution across multiple event loop ticks on the same shard changes the timing for wall clock accuracy, timing of CPU timing measurements. It would be interesting to write an implementation for all these as part of the compiler and runtime.
+A compiler and runtime project for an experimental programming language called _antro language_ which is still in development. This project is purely educational and full or experimentation (for now) as the language cannot be used for any industry work in its current form. Therefore, the sole aim of this project is to show and teach the skills required of designing computer languages and implementing them. In the future, it will have a different approach to problems that currently plaque very popular, mainstream languages like Go, Rust and Zig. _antro_ will feature hybrid architectures for its' type system and memory management system from languages like Zig, Go and Rust. For instance, a modern design for a **Hybrid Borrow Checker** with a prunned [CF graph](https://www.tutorialspoint.com/compiler_design/compiler_design_control_flow_graph.htm) + [SCIP code graph](https://sourcegraph.com/blog/announcing-scip) sidecar is already in the works (but ot yet completed). Also, _antro_ already spots it's own custom error model (known a **Error Ejection**) based off of Zigs' `try` keyword and Odins' `or_return` syntax semantics. _antro_ has a novel concurrency model based off of [**T.I.N.A**](https://github.com/pmbanugo/tina) which is a thread-per-core isolated shard with bounded limits making use of cooperative scheduling with stackful coroutines that take advantage of automatic cooperative multitasking and compiler-assisted + budget-based yielding (i.e. inserting scheduling points at specific locations within synchronous code so that a shard is never blocked while starving other tasks in the run queue). The most challenging issue with this concurrency model is splitting synchronous execution across multiple event loop ticks on the same shard changes the timing for wall clock accuracy, timing of CPU timing measurements. It would be interesting to write/build an implementation for all these design aspects as part of the compiler and runtime.
 
-The Antro compiler is implemented as a predictive recursive descent parser with a [lookahead of 2 tokens](https://www.quora.com/What-is-a-%E2%80%9Clookahead-operator%E2%80%9D-in-compiler-designs) (at most) and some backtracking to deal with parts of the grammar that aren't left-factored (... to be fixed later on).
+The Antro compiler is implemented using a predictive recursive descent parser with a [lookahead of 2 tokens](https://www.quora.com/What-is-a-%E2%80%9Clookahead-operator%E2%80%9D-in-compiler-designs) (at most) and some backtracking to deal with parts of the grammar that aren't left-factored (... to be fixed later on).
 
 ### Building And Running This Project
 
@@ -23,7 +23,7 @@ java -jar dist/antro.jar --build-mode=prod -o basic basic_program.antro
 mvn test -DskipTests=false -Djavacpp.platform=linux-x86_64
 ```
 
-Besides Java 24 or later, `antroc` needs `clang` v19 or later. Use `--clang` when it has another name, and `--emit-ir` to stop after the `.ll` file.
+Besides Java 24 or later, `antroc` needs `clang` v19 or later. Use `--clang` when it has another name, and `--emit-ir` to stop after the `.ll` file. `--emit-mir` prints the mid-level IR, and `--optimize` or `--no-optimize` turns the optimizer on or off (NOTE: it is always on with `--build-mode=prod`).
 
 ### Maven Wrapper Generation (Optional)
 
@@ -40,7 +40,7 @@ mvn wrapper:wrapper -Dmaven=3.9.12 -Dtype=script
 -  **Parser**  (syntactic analysis)
 -  **Executor** (a concurrent thread-safe blocking queue for passing tokens from the **Tokenizer** to the **Parser**)
 
->**NOTE**: In the future, the end of the frontend compiler phase will be marked by the following semantic analysis steps depicted in the diagram below (in the order of the arrows seen). Legend: CFG = Control Flow Graph; AST = Abstract Syntax Tree; MIR = Mid-level Intermediate Representation.
+>**NOTE**: The end of the frontend compiler phase is marked by the following semantic analysis steps depicted in the diagram below (in the order of the arrows seen). Legend: CFG = Control Flow Graph; AST = Abstract Syntax Tree; MIR = Mid-level Intermediate Representation.
 ```
 
 			                     Parser
@@ -49,10 +49,20 @@ mvn wrapper:wrapper -Dmaven=3.9.12 -Dtype=script
           │                  │                  │                   │                       │
    Scope Resolver  -->  Type Checker  -->  Definite Assignment  -->  Safe Return  -->  Reference Counting + Drop Elaboration
           │                  │                  │                   │                       │
-   Visitor (AST)   Visitor (AST->HIR)    Visitor (CFG->MIR)   Visitor (BRIL->MIR)     Visitor (CFG->MIR)
+   Visitor (AST)   Visitor (AST->HIR)    Visitor (CFG->MIR)   Visitor (CFG->MIR)     Visitor (CFG->MIR)
 ```
 
-For the initial implementation, the scope resolver, type checker, definite assignment and safe return stages work directly on the AST, and the `LLVM IR` is generated/composed from the AST too. So, subsequent implementations will involve reference counting and drop elaboration (until then, memory is freed when the program ends) as well as SSA (Static-Single Assignment) via `LLVM IR` toolchain (on the backend) to verify and "lint" the source code.
+In the current implementation, the scope resolver and the type checker work on the AST. The AST is then lowered to a mid-level IR (MIR): basic blocks that form a control-flow graph (CFG). Definite assignment, safe return and the other flow checks run on that graph, then the optimizer, and the `LLVM IR` is generated from what is left. Reference counting and drop elaboration come next; until then, memory is freed when the program ends.
+
+| Check on the CFG | What it finds |
+| --- | --- |
+| Reachability | code that can never run (a warning) |
+| Definite assignment | a variable that is read before it has a value on every path, and a `const x;` that gets a value twice |
+| Safe return | a function, `use` block or `match` item that can end without its value |
+| Null | a `&.str` used as a `.str` on a path where it was not compared with `null` |
+| `init` | a parent that is not set up exactly once, a field without a value, and `self` used too early |
+
+After `if (x != null) { ... }` the variable `x` can be used as a value that is never null, until something else is assigned to it. This works for local variables; copy a field into one first.
 
 These five rules below are strict _antro_ compiler flags designed to enforce type safety, predictable function contracts, and null-safety (inspired by TypeScript's tsconfig.json flags like `noImplicitReturns` and `strictNullChecks`, combined with **Lua/Roblox Luau** or custom linter conventions around using nil).
 
@@ -111,12 +121,22 @@ Finally, every AST node gets a unique sequential ID, generated by an atomic coun
 
 These are parsed, and rejected with a clear error:
 
-- `trait` declarations and `impl` blocks
-- generic types (e.g., `LinkedNode<T>`)
-- `synchronize_on`, `release_on` and `yield_if_needed` (they need fibres in the runtime)
 - `.File` values, local functions that use the variables around them, and `defer` inside a loop
 
 Destructuring has no syntax yet.
+
+### The Optimizer
+
+It runs on the MIR, before `LLVM` does the general work on registers, loops and arithmetic. Its steps are about what only this compiler knows:
+
+- **Constant folding and propagation**: follows only the paths that can be taken, so code behind a condition that is always false disappears.
+- **Dead code elimination**: drops unreachable blocks, values and writes that nobody reads, functions that nobody calls, and calls that have no effect.
+- **Panic analysis**: finds the functions that can never panic, and drops the check after every call to them. The same goes for comparisons with `null` whose answer is known.
+- **Function inlining**: puts small functions, and those that are called once, in the place of the call.
+- **Scalar replacement**: an object that never leaves its function becomes a set of variables, without any memory.
+- **Monomorphization**: generic functions and types, and the functions of abstract implementations, get one copy for every set of types. A call on a trait compares the type of the value and then calls a known function, so it can be inlined as well.
+
+`benchmarks/optimizer.antro` and `benchmarks/actors.antro` measure the results.
 
 ## Backend Design
 
@@ -336,7 +356,7 @@ enum LinkedList<T=.int> {
   publ NIL (.nil)
 }
 
-const last_item .LinkedList<.bool> of ELEM_NODE = [next=null, value=true]
+const last_item .LinkedList<.bool> of ELEM_NODE = [next=null, value=true];
 
 export { .ShipState, .LinkedList, * };
 ```
@@ -439,13 +459,136 @@ The `struct` keyword is used to create structs in _antro_ just like in Go, C, Od
 	var me .Person = call: Me::new(23); # Compilation error: This occurs since `impl abstract Me on Person` is abstract
 ```
 
+Everything that a trait asks for is always `publ`. A trait or an abstract `impl` cannot be created; an `impl` inherits from abstract ones by listing them after `on`, next to its traits:
+
+```antro
+require: "sys.module/io";
+require: "errors.module";
+
+struct Student { name .str, grade .char };
+
+trait Person {
+  inherits Student { name };
+
+  isOld .bool,
+  walk (void) void ->> .Err
+};
+
+impl abstract Me on Person {
+  init ($age .uint8) void {
+    priv |> age = $age;
+    publ |> isOld = $age > 60;
+    publ |> name = "Gideon Omah";
+  }
+
+  publ |> self&: walk (void) void ->> .Err {
+    var error = call: Error::new("too young to walk alone");
+    if (self:age < 3) { eject_on error; }
+    call: print("walk, " + self:name);
+  }
+};
+
+impl Runner on Me {
+  inherits { walk, name, isOld }; # what the outside can use; `{ * }` passes on everything
+
+  init ($age .uint8, $speed .int) void {
+    call: super::init($age); # once on every path, before anything else
+    priv |> speed = $speed;
+  }
+
+  publ |> self&: run (void) .str { retn f"{self:name} runs at {self:speed}"; }
+};
+
+begin: (void)
+  const runner = call: Runner::new(23, 12);
+  call: print(call: runner::run());
+
+  const person .Person = runner; # `Runner` passes on every member of the trait
+  var error = call: Error::new("could not walk");
+  call: person::walk() -> eject_on error -> use { call: print(error:context:cause); };
+end;
+```
+
+- Traits that are listed together cannot share the name of a field or function.
+- A name in `inherits { ... };` has to come from exactly one parent. Without the block nothing is passed on, but the child itself can still use the public members of its parents through `self`.
+- A child cannot define a public name of a parent again. Also, private names never clash.
+- When a parent has an `init`, the child calls `super::init(...)` exactly once, before it uses `self` or sets a field. `super::entry()` runs the `entry` of the parent, at most once. With more than one such parent, `super:Me::init(...)` says which.
+- `new` runs `init` and then `entry`.
+
+#### Generics
+
+```antro
+require: "sys.module/io";
+
+struct Pair<A, B=.str> { first A, second B };
+
+def: first<T>(items T[], fallback T) T {
+  if (call: items::length() == 0) { retn fallback; }
+  retn items[0];
+};
+
+def: make<T>(size .int) T[] {
+  var items T[] = @{};
+  for (_i in 0..size) { call: items::push(0); }
+  retn items;
+};
+
+begin: (void)
+  call: print(call: first(@{ "a", "b" }, "none")); # `T` is `.str`
+  call: print(call: make<.long>(3)); # nothing shows what `T` is, so say it
+  const pair = Pair[first = 1.5, second = true];
+  call: print(pair:first);
+end;
+```
+
+A generic function is checked for every set of types that it is used with, and an error names the call that caused it. `def`, local and `impl` functions can be generic, but the functions of a trait cannot.
+
+#### Actors
+
+```antro
+require: "actors.module"; # the trait `Actor`
+require: "sys.module/io";
+require: "errors.module";
+
+impl Counter on Actor {
+  init ($start .int) void { priv |> count = $start; }
+
+  publ |> self&: add (amount .int) void { self:count += amount; }
+  publ |> self&: total (void) .int { retn self:count; }
+
+  publ |> self&: FATAL_spoil (void) void {
+    self:count = 0;
+    var error = call: Error::new("something went wrong");
+    panic_on error;
+  }
+};
+
+begin: (void)
+  const counter = call: Counter::spawn(10); # starts an actor; `Counter::new(10)` makes an ordinary object
+  call: counter::add(5); # sends a message and goes on
+  call: counter::FATAL_spoil();
+  call: print(call: counter::total()); # waits for the reply: 15
+end;
+```
+
+- An actor works on one message at a time. Calls to `void` functions return at once; the others make the calling fibre wait, and so do functions with `->> .Err`.
+- Arguments and replies are copied, and the fields of an actor cannot be read from outside, so actors never share memory that can change. An actor cannot use a global array, struct or other value that can change either.
+- **A panic does not end the program.** The supervisor of the core gives the actor back the state from before the message, reports the panic on the error output and drops the message. A caller that waits gets the panic as an error if the function has `->> .Err`, and as a panic otherwise. After 5 panics in 10 seconds the actor is stopped. A panic in `init` or `entry` goes to the code that called `spawn`.
+- **The state cache** makes that cheap. The runtime keeps a second copy of what the actor changes, and only brings the changed structs, and 4 KB sections of arrays, up to date after each message.
+- There is one thread per core, with a queue for every ordered pair of cores. A fibre lets others run after about 4,000 loop turns and recursive calls, except between `synchronize_on: x;` and `release_on: x;`. I/O and messages are compile errors there. `yield_if_needed;` yields at once.
+- A core without work takes over whole actors, with their mailbox and cache, between two messages. Messages from one actor to another still arrive in order.
+- Reading and writing files, `readLine` and `sleep` only stop the fibre that calls them. `fiber_cpu_time()` in `"sys.module/time"` gives the time in nanoseconds that the fibre itself has been running.
+- The program ends when `begin` is done and no messages are left. Actors that wait for each other in a circle get a panic instead of waiting forever.
+
+Actors need Linux or macOS on x86-64 or arm64. `ANTRO_CORES=2` limits the number of cores when the program runs. Memory is not freed before the program ends yet, so an actor that runs for days will grow.
+
 ## License 
 
 This is released under the MIT license.
 
 ## Design Inspiration
 
-_antro_ language design was inspired by 10 languages: C, Goose, Go, Zig, Python, PHP, Java, Odin, Rust and TypeScript all combined.
+_antro_ language design was inspired by 11 languages: C, Goose, Go, Zig, Python, PHP, Java, Odin, Lua, Rust and TypeScript all combined.
 
 
 

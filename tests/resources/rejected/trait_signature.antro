@@ -1,0 +1,8 @@
+# mode: dev
+# expect: `walk` does not have the signature that the trait `Walks` asks for
+require: "sys.module/io";
+trait Walks { walk (void) .int };
+impl One on Walks { publ |> self&: walk (far .int) .int { retn far; } };
+begin: (void)
+  call: print("x");
+end;

@@ -1,0 +1,7 @@
+# mode: dev
+# expect: the field `age` does not get a value on every path through `init`
+require: "sys.module/io";
+impl One { init ($a .bool) void { if ($a) { priv |> age = 1; } } };
+begin: (void)
+  call: print("x");
+end;

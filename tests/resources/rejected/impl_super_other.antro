@@ -1,0 +1,14 @@
+# mode: dev
+# expect: call other functions of a parent with `self::`
+require: "sys.module/io";
+trait Walks { walk (void) .int };
+impl abstract Base on Walks {
+  init ($age .int) void { priv |> age = $age; }
+  publ |> self&: walk (void) .int { retn self:age; }
+  publ |> self&: name (void) .str { retn "base"; }
+  priv |> self&: hidden (void) .int { retn 1; }
+};
+impl One on Base { init (void) void { call: super::init(1); } publ |> self&: again (void) .int { retn call: super::walk(); } };
+begin: (void)
+  call: print("x");
+end;

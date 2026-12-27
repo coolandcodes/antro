@@ -1,0 +1,8 @@
+# mode: dev
+# expect: `One` is not an actor
+require: "sys.module/io";
+impl One { init (void) void { priv |> x = 1; } };
+begin: (void)
+  const one = call: One::spawn();
+  call: print(one);
+end;

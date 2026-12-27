@@ -1,0 +1,10 @@
+# mode: dev
+# expect: inherits from `Root` more than once
+require: "sys.module/io";
+impl abstract Root { };
+impl abstract Left on Root { };
+impl abstract Right on Root { };
+impl One on Left, Right { };
+begin: (void)
+  call: print("x");
+end;

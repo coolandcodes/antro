@@ -7,6 +7,7 @@
 
 #if !defined(_WIN32) && !defined(__APPLE__)
 #define _POSIX_C_SOURCE 200809L
+#define _DEFAULT_SOURCE
 #endif
 
 #include "antro_runtime.h"
@@ -43,21 +44,21 @@ typedef struct Chunk {
 #define CHUNK_HEADER ((sizeof(Chunk) + 15) & ~(size_t) 15)
 #define CHUNK_SIZE ((size_t) 64 * 1024)
 
-static Chunk *chunks = NULL;
+static ANTRO_LOCAL Chunk *chunks = NULL;
 
-static void out_of_memory(void) {
+void antro_out_of_memory(void) {
     fputs("fatal: out of memory\n", stderr);
     exit(3);
 }
 
 void *antro_alloc(int64_t requested) {
-    if (requested < 0 || (uint64_t) requested > SIZE_MAX / 4) out_of_memory();
+    if (requested < 0 || (uint64_t) requested > SIZE_MAX / 4) antro_out_of_memory();
     size_t size = ((size_t) requested + 15) & ~(size_t) 15;
 
     if (chunks == NULL || chunks->size - chunks->used < size) {
         size_t capacity = size > CHUNK_SIZE / 4 ? size : CHUNK_SIZE;
         Chunk *chunk = calloc(1, CHUNK_HEADER + capacity);
-        if (chunk == NULL) out_of_memory();
+        if (chunk == NULL) antro_out_of_memory();
         chunk->size = capacity;
 
         /* @HINT: Keep the current chunk in front when a large block gets a chunk of its own */
@@ -74,6 +75,19 @@ void *antro_alloc(int64_t requested) {
     void *memory = (char *) chunks + CHUNK_HEADER + chunks->used;
     chunks->used += size;
     return memory;
+}
+
+/* Memory for a value that can change: everything but strings. */
+void *antro_alloc_block(int64_t size) {
+#if ANTRO_ACTORS
+    if (size < 0) antro_out_of_memory();
+    AntroBlock *block = antro_alloc(size + (int64_t) sizeof(AntroBlock));
+    block->size = size;
+    block->stamp = antro_message;
+    return block + 1;
+#else
+    return antro_alloc(size);
+#endif
 }
 
 static AntroStr *str_alloc(int64_t length) {
@@ -108,32 +122,54 @@ static int32_t argumentCount = 0;
 static char **argumentValues = NULL;
 
 /* @HINT: xorshift64*; good enough for games and sampling, never for secrets */
-static uint64_t randomState = 0;
+static ANTRO_LOCAL uint64_t randomState = 0;
 
 void antro_start(int32_t argc, char **argv) {
     argumentCount = argc;
     argumentValues = argv;
-    randomState = ((uint64_t) time(NULL) << 20) ^ (uint64_t) (uintptr_t) &argc ^ UINT64_C(0x9E3779B97F4A7C15);
-    if (randomState == 0) randomState = 1;
 }
 
 void antro_stop(void) {
     fflush(stdout);
+#if !ANTRO_ACTORS
     while (chunks != NULL) {
         Chunk *next = chunks->next;
         free(chunks);
         chunks = next;
     }
+#endif
 }
+
+#if !ANTRO_ACTORS
+
+/* Run a program: give the global constants their value, and then run `begin`. */
+int32_t antro_run(void (*setUp)(void), int32_t (*begin)(void)) {
+    setUp();
+    AntroErr *panic = antro_take_panic();
+    int32_t code = panic != NULL ? antro_report(panic, NULL) : begin();
+    antro_stop();
+    return code;
+}
+
+/* @INFO: Without actors nothing can wait or be interrupted, so regions and yields have nothing to do. */
+int32_t antro_region_depth(void) { return 0; }
+void antro_region_reset(int32_t depth) { (void) depth; }
+void antro_region_enter(void) { }
+void antro_region_leave(void) { }
+void antro_yield_now(void) { }
+
+#endif
 
 /* ============================
    Errors and panics
    ============================ */
 
-AntroErr *antro_panicking = NULL;
+ANTRO_LOCAL AntroErr *antro_panicking = NULL;
+ANTRO_LOCAL uint64_t antro_message = 0;
+ANTRO_LOCAL int32_t antro_budget = 0;
 
 AntroErr *antro_error_new(const AntroStr *message) {
-    AntroErr *error = antro_alloc(sizeof(AntroErr));
+    AntroErr *error = antro_alloc_block(sizeof(AntroErr));
     error->message = (AntroStr *) message;
     return error;
 }
@@ -144,6 +180,7 @@ static AntroErr *error_text(AntroStr *message) {
 
 /* Mark an error as ejected and link the error that led to it. */
 void antro_eject(AntroErr *error, AntroErr *cause, AntroStr *note) {
+    ANTRO_TOUCH(error, 0, sizeof(AntroErr));
     error->ejected = 1;
     if (note != NULL) error->note = note;
 
@@ -158,6 +195,11 @@ void antro_panic(AntroErr *error) {
     antro_panicking = error;
 }
 
+/* Let the function that made the call deal with a panic. The optimizer knows that this never starts one. */
+void antro_panic_again(AntroErr *error) {
+    antro_panicking = error;
+}
+
 void antro_panic_text(const char *message) {
     antro_panic(error_text(str_from(message, (int64_t) strlen(message))));
 }
@@ -168,7 +210,7 @@ AntroErr *antro_take_panic(void) {
     return error;
 }
 
-static void report_chain(const char *title, AntroErr *error) {
+void antro_report_error(const char *title, AntroErr *error) {
     fprintf(stderr, "%s: ", title);
     for (; error != NULL; error = error->cause) {
         if (error->note != NULL) fprintf(stderr, "%s: ", error->note->data);
@@ -181,11 +223,11 @@ static void report_chain(const char *title, AntroErr *error) {
 int32_t antro_report(AntroErr *panic, AntroErr *error) {
     fflush(stdout);
     if (panic != NULL) {
-        report_chain("panic", panic);
+        antro_report_error("panic", panic);
         return 2;
     }
     if (error != NULL) {
-        report_chain("error", error);
+        antro_report_error("error", error);
         return 1;
     }
     return 0;
@@ -249,10 +291,11 @@ static double any_number(const AntroAny *value) {
 
 static AntroStr *double_to_str(double number) {
     /* @HINT: The shortest form that reads back as the same number, so 0.1 is not 0.10000000000000001 */
+    if (isnan(number)) return str_from("nan", 3); /* @HINT: without the sign, which depends on the processor */
     char text[40];
     for (int precision = 6; precision <= 17; precision++) {
         snprintf(text, sizeof text, "%.*g", precision, number);
-        if (isnan(number) || strtod(text, NULL) == number) break;
+        if (strtod(text, NULL) == number) break;
     }
     if (isfinite(number) && strpbrk(text, ".e") == NULL) strcat(text, ".0");
     return str_from(text, (int64_t) strlen(text));
@@ -273,9 +316,10 @@ AntroStr *antro_to_str(const AntroAny *value) {
         case ANTRO_TAG_FLOAT: {
             char text[40];
             float number = (float) any_double(value);
+            if (isnan(number)) return str_from("nan", 3);
             for (int precision = 6; precision <= 9; precision++) {
                 snprintf(text, sizeof text, "%.*g", precision, (double) number);
-                if (isnan(number) || strtof(text, NULL) == number) break;
+                if (strtof(text, NULL) == number) break;
             }
             if (isfinite(number) && strpbrk(text, ".e") == NULL) strcat(text, ".0");
             return str_from(text, (int64_t) strlen(text));
@@ -285,11 +329,11 @@ AntroStr *antro_to_str(const AntroAny *value) {
         case ANTRO_TAG_ARR: return arr_to_str((const AntroArr *) (intptr_t) value->bits);
         case ANTRO_TAG_STRUCT: {
             const AntroObject *object = (const AntroObject *) (intptr_t) value->bits;
-            return object == NULL ? str_from("null", 4) : str_format("%s[...]", object->typeName->data);
+            return object == NULL ? str_from("null", 4) : str_format("%s[...]", object->type->name->data);
         }
         case ANTRO_TAG_ENUM: {
             const AntroEnum *item = (const AntroEnum *) (intptr_t) value->bits;
-            return item == NULL ? str_from("null", 4) : str_format("%s:%s", item->typeName->data, item->itemName->data);
+            return item == NULL ? str_from("null", 4) : str_format("%s:%s", item->type->name->data, item->itemName->data);
         }
         case ANTRO_TAG_ERR: return value->bits == 0 ? str_from("null", 4) : ((const AntroErr *) (intptr_t) value->bits)->message;
         default: return str_format("%" PRId64, value->bits);
@@ -334,7 +378,7 @@ int32_t antro_any_equal(const AntroAny *left, const AntroAny *right, int32_t str
     if (left->tag == ANTRO_TAG_ENUM && left->bits != 0 && right->bits != 0) {
         const AntroEnum *a = (const AntroEnum *) (intptr_t) left->bits;
         const AntroEnum *b = (const AntroEnum *) (intptr_t) right->bits;
-        return a->typeName == b->typeName && a->index == b->index;
+        return a->type->name == b->type->name && a->index == b->index;
     }
     return left->bits == right->bits;
 }
@@ -475,7 +519,7 @@ void *antro_any_to_pointer(const AntroAny *value, int32_t tag, const AntroStr *t
     if (value->tag == ANTRO_TAG_NIL && nullable) return NULL;
 
     int matches = value->tag == tag && (pointer != NULL || nullable);
-    if (matches && pointer != NULL && typeName != NULL) matches = ((AntroObject *) pointer)->typeName == typeName;
+    if (matches && pointer != NULL && typeName != NULL) matches = ((AntroObject *) pointer)->type->name == typeName;
     if (matches && pointer != NULL && tag == ANTRO_TAG_ARR) matches = ((AntroArr *) pointer)->elementTag == elementTag;
     if (!matches) {
         wrong_type(value, typeName != NULL ? typeName->data : tag_name(tag));
@@ -491,7 +535,7 @@ int32_t antro_any_is(const AntroAny *value, int32_t tag, const AntroStr *typeNam
     if (value->tag != tag) return 0;
     if (tag < ANTRO_TAG_STR) return 1;
     if (pointer == NULL) return 0;
-    if (typeName != NULL && ((const AntroObject *) pointer)->typeName != typeName) return 0;
+    if (typeName != NULL && ((const AntroObject *) pointer)->type->name != typeName) return 0;
     if (index >= 0 && ((const AntroEnum *) pointer)->index != index) return 0;
     return tag != ANTRO_TAG_ARR || ((const AntroArr *) pointer)->elementTag == elementTag;
 }
@@ -511,13 +555,13 @@ void antro_any_require(const AntroAny *value, int32_t kind) {
    ============================ */
 
 AntroArr *antro_arr_new(int32_t elementSize, int32_t elementTag, int64_t maximum, int64_t length) {
-    AntroArr *array = antro_alloc(sizeof(AntroArr));
+    AntroArr *array = antro_alloc_block(sizeof(AntroArr));
     array->elementSize = elementSize;
     array->elementTag = elementTag;
     array->maximum = maximum;
     array->length = length;
     array->capacity = length;
-    array->data = antro_alloc(length * elementSize);
+    array->data = antro_alloc_block(length * elementSize);
     return array;
 }
 
@@ -531,18 +575,27 @@ void *antro_arr_at(AntroArr *array, int64_t position, const char *where) {
     return array->data + position * array->elementSize;
 }
 
+/* The same for an element that is about to change. */
+void *antro_arr_write(AntroArr *array, int64_t position, const char *where) {
+    char *address = antro_arr_at(array, position, where);
+    if (address != NULL) ANTRO_TOUCH(array->data, position * array->elementSize, array->elementSize);
+    return address;
+}
+
 void antro_arr_push(AntroArr *array, const void *element) {
     if (array->maximum >= 0 && array->length >= array->maximum) {
         antro_panic(error_text(str_format("the array is full; it can hold %" PRId64, array->maximum)));
         return;
     }
+    ANTRO_TOUCH(array, 0, sizeof(AntroArr));
     if (array->length == array->capacity) {
         int64_t capacity = array->capacity < 4 ? 8 : array->capacity * 2;
-        char *data = antro_alloc(capacity * array->elementSize);
+        char *data = antro_alloc_block(capacity * array->elementSize);
         if (array->length > 0) memcpy(data, array->data, (size_t) (array->length * array->elementSize));
         array->data = data;
         array->capacity = capacity;
     }
+    ANTRO_TOUCH(array->data, array->length * array->elementSize, array->elementSize);
     memcpy(array->data + array->length * array->elementSize, element, (size_t) array->elementSize);
     array->length++;
 }
@@ -552,6 +605,7 @@ void *antro_arr_pop(AntroArr *array) {
         antro_panic_text("cannot pop from an empty array");
         return NULL;
     }
+    ANTRO_TOUCH(array, 0, sizeof(AntroArr));
     array->length--;
     return array->data + array->length * array->elementSize;
 }
@@ -606,6 +660,7 @@ int32_t antro_arr_contains(const AntroArr *array, const AntroAny *wanted) {
 void antro_arr_reverse(AntroArr *array) {
     int32_t size = array->elementSize;
     char spare[sizeof(AntroAny)];
+    ANTRO_TOUCH(array->data, 0, array->length * size);
     for (int64_t low = 0, high = array->length - 1; low < high; low++, high--) {
         memcpy(spare, array->data + low * size, (size_t) size);
         memcpy(array->data + low * size, array->data + high * size, (size_t) size);
@@ -617,9 +672,10 @@ void antro_arr_reverse(AntroArr *array) {
 void antro_arr_sort(AntroArr *array) {
     int64_t size = array->elementSize, length = array->length;
     if (length < 2) return;
+    ANTRO_TOUCH(array->data, 0, length * size);
 
     char *spare = malloc((size_t) (length * size));
-    if (spare == NULL) out_of_memory();
+    if (spare == NULL) antro_out_of_memory();
     char *from = array->data, *to = spare;
 
     for (int64_t width = 1; width < length; width *= 2) {
@@ -647,7 +703,7 @@ void antro_arr_sort(AntroArr *array) {
 
 static AntroStr *join(const AntroArr *array, const AntroStr *separator, const char *open, const char *close) {
     AntroStr **parts = malloc((size_t) (array->length + 1) * sizeof(AntroStr *));
-    if (parts == NULL) out_of_memory();
+    if (parts == NULL) antro_out_of_memory();
 
     int64_t length = (int64_t) (strlen(open) + strlen(close));
     for (int64_t position = 0; position < array->length; position++) {
@@ -686,13 +742,24 @@ static AntroStr *arr_to_str(const AntroArr *array) {
    sys.module/io
    ============================ */
 
+#if ANTRO_ACTORS
+#define LOCK_FILE(stream) flockfile(stream)
+#define UNLOCK_FILE(stream) funlockfile(stream)
+#else
+#define LOCK_FILE(stream) ((void) 0)
+#define UNLOCK_FILE(stream) ((void) 0)
+#endif
+
 static void write_str(FILE *stream, const AntroStr *text) {
     fwrite(text->data, 1, (size_t) text->length, stream);
 }
 
 void antro_print(const AntroAny *value) {
-    write_str(stdout, antro_to_str(value));
+    const AntroStr *text = antro_to_str(value);
+    LOCK_FILE(stdout); /* @HINT: keep the lines of different cores apart */
+    write_str(stdout, text);
     fputc('\n', stdout);
+    UNLOCK_FILE(stdout);
 }
 
 void antro_print_inline(const AntroAny *value) {
@@ -702,21 +769,24 @@ void antro_print_inline(const AntroAny *value) {
 
 void antro_print_error(const AntroAny *value) {
     fflush(stdout);
-    write_str(stderr, antro_to_str(value));
+    const AntroStr *text = antro_to_str(value);
+    LOCK_FILE(stderr);
+    write_str(stderr, text);
     fputc('\n', stderr);
+    UNLOCK_FILE(stderr);
 }
 
 static AntroStr *read_stream(FILE *stream, int stopAtLineEnd) {
     size_t length = 0, capacity = 256;
     char *data = malloc(capacity);
-    if (data == NULL) out_of_memory();
+    if (data == NULL) antro_out_of_memory();
 
     int letter;
     while ((letter = fgetc(stream)) != EOF && !(stopAtLineEnd && letter == '\n')) {
         if (length == capacity) {
             capacity *= 2;
             char *larger = realloc(data, capacity);
-            if (larger == NULL) out_of_memory();
+            if (larger == NULL) antro_out_of_memory();
             data = larger;
         }
         data[length++] = (char) letter;
@@ -731,8 +801,7 @@ static AntroStr *read_stream(FILE *stream, int stopAtLineEnd) {
     return text;
 }
 
-AntroStr *antro_read_line(AntroErr **error) {
-    fflush(stdout);
+static AntroStr *read_line(AntroErr **error) {
     AntroStr *line = read_stream(stdin, 1);
     if (line == NULL) *error = error_text(str_from("there is no more input to read", 30));
     return line;
@@ -744,7 +813,7 @@ static FILE *open_file(const AntroStr *path, const char *mode, const char *actio
     return file;
 }
 
-AntroStr *antro_read_file(const AntroStr *path, AntroErr **error) {
+static AntroStr *read_file(const AntroStr *path, AntroErr **error) {
     FILE *file = open_file(path, "rb", "read", error);
     if (file == NULL) return NULL;
     AntroStr *text = read_stream(file, 0);
@@ -764,12 +833,53 @@ static void write_file(const AntroStr *path, const AntroStr *text, const char *m
     }
 }
 
+/*
+ * @INFO: Reading and writing can take long. In a program with actors a thread 
+ * outside the cores does it, so that the other fibres can go on.
+ */
+typedef struct FileJob {
+    const AntroStr *path;
+    const AntroStr *text;
+    const char *mode; /* @HINT: NULL for the next line of the input */
+    AntroStr *result;
+    AntroErr *error;
+} FileJob;
+
+static void do_file_job(void *data) {
+    FileJob *job = data;
+    if (job->mode == NULL) {
+        job->result = read_line(&job->error);
+    } else if (job->text == NULL) {
+        job->result = read_file(job->path, &job->error);
+    } else {
+        write_file(job->path, job->text, job->mode, &job->error);
+    }
+}
+
+static AntroStr *run_file_job(FileJob job, AntroErr **error) {
+#if ANTRO_ACTORS
+    if (!antro_offload(do_file_job, &job))
+#endif
+    do_file_job(&job);
+    if (job.error != NULL) *error = job.error;
+    return job.result;
+}
+
+AntroStr *antro_read_line(AntroErr **error) {
+    fflush(stdout);
+    return run_file_job((FileJob) { NULL, NULL, NULL, NULL, NULL }, error);
+}
+
+AntroStr *antro_read_file(const AntroStr *path, AntroErr **error) {
+    return run_file_job((FileJob) { path, NULL, "rb", NULL, NULL }, error);
+}
+
 void antro_write_file(const AntroStr *path, const AntroStr *text, AntroErr **error) {
-    write_file(path, text, "wb", error);
+    run_file_job((FileJob) { path, text, "wb", NULL, NULL }, error);
 }
 
 void antro_append_file(const AntroStr *path, const AntroStr *text, AntroErr **error) {
-    write_file(path, text, "ab", error);
+    run_file_job((FileJob) { path, text, "ab", NULL, NULL }, error);
 }
 
 int32_t antro_file_exists(const AntroStr *path) {
@@ -791,7 +901,7 @@ void antro_delete_file(const AntroStr *path, AntroErr **error) {
 
 AntroStr *antro_get_type(const AntroAny *value) {
     if ((value->tag == ANTRO_TAG_STRUCT || value->tag == ANTRO_TAG_ENUM) && value->bits != 0) {
-        const AntroStr *name = ((const AntroObject *) (intptr_t) value->bits)->typeName;
+        const AntroStr *name = ((const AntroObject *) (intptr_t) value->bits)->type->name;
         return str_from(name->data, name->length);
     }
     const char *name = value->bits == 0 && value->tag >= ANTRO_TAG_STR ? "nil" : tag_name(value->tag);
@@ -980,6 +1090,11 @@ int64_t antro_max_int(int64_t left, int64_t right) { return left > right ? left 
 int64_t antro_abs_int(int64_t number) { return number < 0 ? (int64_t) (0 - (uint64_t) number) : number; }
 
 static uint64_t next_random(void) {
+    if (randomState == 0) {
+        randomState = ((uint64_t) time(NULL) << 20) ^ (uint64_t) antro_monotonic() ^ (uint64_t) (uintptr_t) &randomState
+            ^ UINT64_C(0x9E3779B97F4A7C15);
+        if (randomState == 0) randomState = 1;
+    }
     randomState ^= randomState >> 12;
     randomState ^= randomState << 25;
     randomState ^= randomState >> 27;
@@ -1062,11 +1177,21 @@ int64_t antro_monotonic(void) {
 
 void antro_sleep(int64_t milliseconds) {
     fflush(stdout);
+#if ANTRO_ACTORS
+    if (antro_fiber_sleep(milliseconds)) return;
+#endif
     if (milliseconds <= 0) return;
     struct timespec left = { milliseconds / 1000, (milliseconds % 1000) * 1000000 };
     while (nanosleep(&left, &left) != 0 && errno == EINTR) { }
 }
 
+#endif
+
+/* The time in nanoseconds that the current fibre has been running, without the time that it waited. */
+#if !ANTRO_ACTORS
+int64_t antro_fiber_cpu_time(void) {
+    return (int64_t) ((double) clock() * 1e9 / CLOCKS_PER_SEC);
+}
 #endif
 
 /* ============================
@@ -1094,5 +1219,8 @@ AntroStr *antro_get_env(const AntroStr *name, AntroErr **error) {
 
 void antro_exit(int32_t code) {
     antro_stop();
+#if ANTRO_ACTORS
+    _Exit(code); /* @HINT: other cores are still running, so do not run any cleaning up */
+#endif
     exit(code);
 }

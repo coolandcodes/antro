@@ -1,0 +1,8 @@
+# mode: dev
+# expect: `One` is missing `walk`
+require: "sys.module/io";
+trait Walks { walk (void) .int };
+impl One on Walks { init (void) void { priv |> x = 1; } };
+begin: (void)
+  call: print("x");
+end;

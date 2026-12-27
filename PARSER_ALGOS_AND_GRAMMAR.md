@@ -145,6 +145,8 @@ Regular Grammar Productions (RGP) for ANTRO programming language (TOKENIZER) -- 
 
 - selfref := "self", and ;
 
+- super := "super" ;
+
 - visibility := "priv" | "publ" ;
 
 - defer := "defer" ;
@@ -356,7 +358,11 @@ Context Free Grammar Productions (CFGP) for ANTRO programming language (PARSER) 
 
 - array            := ace, openbrace, [ assignment, { comma, assignment }, [ comma ] ], closebrace | opencue, closecue ;
 
-- callexpression   := call, cursor, [ place, joiner ], ( identifier | new ), openbracket, [ assignment, { comma, assignment } ], closebracket ;
+- typearguments    := lt, typename, { comma, typename }, gt ; (* the types of one call to a generic function; they can be left out when the arguments show them *)
+
+- supercallee      := super, [ cursor, identifier ], joiner, ( "init" | "entry" ) ; (* the identifier names the parent, when more than one has an `init` or `entry` *)
+
+- callexpression   := call, cursor, ( supercallee | [ place, joiner ], ( identifier | new ), [ typearguments ] ), openbracket, [ assignment, { comma, assignment } ], closebracket ;
 
 - trialexpression  := callexpression, [ link, oeject, identifier, [ link, hook, scopeblock ] ] ; (* `retn` in the `use` block gives the value of the call *)
 
@@ -392,7 +398,7 @@ Context Free Grammar Productions (CFGP) for ANTRO programming language (PARSER) 
 
 - yieldstatement   := yield, terminator ;
 
-- fdefnbody        := parameters, returnsignature, scopeblock ;
+- fdefnbody        := [ typeparameters ], parameters, returnsignature, scopeblock ;
 
 - localfunctiondefnstatement := var, identifier, fdefnbody, [ terminator ] ;
 
@@ -456,7 +462,7 @@ Context Free Grammar Productions (CFGP) for ANTRO programming language (PARSER) 
 
 - globaldefnstatement := globalliteraldefnstatement | globalfunctiondefnstatement ;
 
-- impldefnstatement := visibility, cons, identifier, assignmentoperator, assignment, terminator ;
+- impldefnstatement := visibility, cons, identifier, [ typename ], assignmentoperator, assignment, terminator ; (* only inside `init`; makes a field and gives it its first value *)
 
 - implinit         := "init", parameters, returnsignature, openbrace, { blockstatement | impldefnstatement }, closebrace ;
 
@@ -464,7 +470,9 @@ Context Free Grammar Productions (CFGP) for ANTRO programming language (PARSER) 
 
 - implfunction     := [ visibility ], cons, selfref, cursor, identifier, fdefnbody, [ terminator ] ;
 
-- implementation   := impl, [ abstract ], identifier, [ binder, identifier ], openbrace, { implinit | implentry | implfunction }, closebrace, terminator ;
+- implinherits     := inherits, openbrace, ( multiply | identifier, { comma, identifier } ), closebrace, terminator ; (* what the abstract parents pass on; their names are not repeated *)
+
+- implementation   := impl, [ abstract ], identifier, [ binder, identifier, { comma, identifier } ], openbrace, [ implinherits ], { implinit | implentry | implfunction }, closebrace, terminator ;
 
 - topleveldefn     := globaldefnstatement | implementation | [ static ], const, declsolution, { comma, declsolution }, terminator | ( structure | enumeration | traitform ), [ terminator ] ;
 

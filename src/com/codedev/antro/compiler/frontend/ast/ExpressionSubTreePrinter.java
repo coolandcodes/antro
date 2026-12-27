@@ -85,7 +85,18 @@ public class ExpressionSubTreePrinter implements Expr.Visitor<String> {
     @Override
     public String visitCall(Call expr) {
         String prefix = expr.getCallee() == null ? "" : print(expr.getCallee()) + "::";
-        return group("call " + prefix + expr.getIdentifier().getImage(), expr.getArguments());
+        return group("call " + prefix + expr.getIdentifier().getImage() + print(expr.getTypeArguments()), expr.getArguments());
+    }
+
+    private String print(java.util.List<TypeRef> types) {
+        if (types.isEmpty()) return "";
+        StringJoiner joiner = new StringJoiner(", ", "<", ">");
+        for (TypeRef type : types) {
+            StringBuilder text = new StringBuilder(type.reference() ? "&" : "").append(type.name().getImage()).append(print(type.arguments()));
+            for (long maximum : type.dimensions()) text.append(maximum < 0 ? "[]" : "[=" + maximum + "]");
+            joiner.add(text);
+        }
+        return joiner.toString();
     }
 
     @Override

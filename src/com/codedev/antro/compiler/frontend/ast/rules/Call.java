@@ -19,12 +19,14 @@ import com.codedev.antro.compiler.frontend.ast.vocabulary.Expr;
 public final class Call extends Expr {
     private final Token identifier;
     private final Expr callee;
+    private final List<TypeRef> typeArguments;
     private final Token closingParen;
     private final List<Expr> arguments;
 
-    public Call(Token identifier, Expr callee, Token closingParen, List<Expr> arguments) {
+    public Call(Token identifier, Expr callee, List<TypeRef> typeArguments, Token closingParen, List<Expr> arguments) {
         this.identifier = identifier;
         this.callee = callee;
+        this.typeArguments = List.copyOf(typeArguments);
         this.closingParen = closingParen;
         this.arguments = List.copyOf(arguments);
     }
@@ -46,6 +48,11 @@ public final class Call extends Expr {
     /** Can be null. */
     public final Expr getCallee() {
         return callee;
+    }
+
+    /** What stands between `<` and `>` after the name of a generic function. */
+    public final List<TypeRef> getTypeArguments() {
+        return typeArguments;
     }
 
     public final Token getClosingParen() {

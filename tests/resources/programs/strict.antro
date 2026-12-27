@@ -1,0 +1,55 @@
+# mode: prod
+require: "actors.module";
+require: "sys.module/io";
+require: "errors.module";
+
+trait Tally { getTotal (void) .int };
+
+impl abstract Base on Actor {
+  init ($name .str) void { priv |> name = $name; }
+  publ |> self&: getName (void) .str {
+    guard { };
+    retn self:name;
+  }
+};
+
+impl Counter on Base, Tally {
+  inherits { getName };
+  init ($name .str, $start .int) void {
+    call: super::init($name);
+    priv |> count = $start;
+  }
+  publ |> self&: add (amount .int) void {
+    guard { };
+    self:count += amount;
+  }
+  publ |> self&: getTotal (void) .int {
+    guard { };
+    retn self:count;
+  }
+};
+
+def: first<T>(items T[], fallback T) T {
+  guard { };
+  if (call: items::length() == 0) { retn fallback; }
+  retn items[0];
+};
+
+def: read(tally .Tally) .int {
+  guard { };
+  retn call: tally::getTotal();
+};
+
+begin: (void)
+  const counter .Counter = call: Counter::spawn("strict", 2);
+  call: counter::add(40);
+  call: print(call: read(counter));
+  call: print(call: counter::getName());
+  const numbers .int[] = @{ 5, 6 };
+  call: print(call: first(numbers, 0));
+  var text &.str = "known";
+  if (text != null) {
+    const sure .str = text;
+    call: print(sure);
+  }
+end;

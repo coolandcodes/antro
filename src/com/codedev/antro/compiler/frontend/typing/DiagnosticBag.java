@@ -2,7 +2,9 @@ package com.codedev.antro.compiler.frontend.typing;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 import com.codedev.antro.compiler.frontend.lexer.Token;
 
@@ -19,6 +21,7 @@ import com.codedev.antro.compiler.frontend.lexer.Token;
 public final class DiagnosticBag {
 
     private final List<TypeDiagnostic> diagnostics = new ArrayList<>();
+    private final Set<String> seen = new HashSet<>();
     private boolean foundError = false;
 
     public void error(String fileName, Token token, String message) {
@@ -27,11 +30,18 @@ public final class DiagnosticBag {
 
     public void error(String fileName, Token token, String message, String help) {
         foundError = true;
-        diagnostics.add(new TypeDiagnostic(TypeDiagnostic.Severity.ERROR, fileName, token, message, help));
+        add(new TypeDiagnostic(TypeDiagnostic.Severity.ERROR, fileName, token, message, help));
     }
 
     public void warning(String fileName, Token token, String message, String help) {
-        diagnostics.add(new TypeDiagnostic(TypeDiagnostic.Severity.WARNING, fileName, token, message, help));
+        add(new TypeDiagnostic(TypeDiagnostic.Severity.WARNING, fileName, token, message, help));
+    }
+
+    /** @HINT: Code that is compiled more than once has the same problem in every copy; report it once. */
+    private void add(TypeDiagnostic diagnostic) {
+        String key = diagnostic.getSeverity() + ":" + diagnostic.getFileName() + ":" + diagnostic.getLine() + ":"
+            + diagnostic.getColumn() + ":" + diagnostic.getMessage();
+        if (seen.add(key)) diagnostics.add(diagnostic);
     }
 
     public boolean hasErrors() {

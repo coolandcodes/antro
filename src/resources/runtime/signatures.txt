@@ -79,6 +79,7 @@ sys.module/math | toDouble | .long | .double | | antro_to_double
 
 sys.module/time | now | | .long | | antro_now
 sys.module/time | monotonic | | .long | | antro_monotonic
+sys.module/time | fiber_cpu_time | | .long | | antro_fiber_cpu_time
 sys.module/time | sleep | .long | void | io | antro_sleep
 
 sys.module/os | args | | .str[] | | antro_args

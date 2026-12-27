@@ -25,6 +25,25 @@ public final class CallableTypeSymbol extends Symbol {
     private final String fileName;
     private final RuntimeBinding binding;
 
+    private Role role = Role.FUNCTION;
+    private ComplexTypeSymbol receiver = null;
+    private ImplementationSymbol owner = null;
+
+    /** What a call to the function means. Everything but a plain function takes `self` first. */
+    public enum Role {
+        FUNCTION,
+        /** A function of an implementation. */
+        METHOD,
+        /** A function that a trait asks for; which one runs depends on the value. */
+        TRAIT_METHOD,
+        INIT,
+        ENTRY,
+        /** `Name::new(...)` */
+        CREATE,
+        /** `Name::spawn(...)` */
+        SPAWN
+    }
+
     /**
      * How a function of the C runtime is reached and what it does.
      *
@@ -44,6 +63,31 @@ public final class CallableTypeSymbol extends Symbol {
         this.definition = definition;
         this.fileName = fileName;
         this.binding = binding;
+    }
+
+    /**
+     * @param receiver the type of `self`: a trait, or the implementation that
+     * this copy of the function was compiled for.
+     * @param owner the implementation that the function was written in.
+     */
+    public CallableTypeSymbol asMember(Role role, ComplexTypeSymbol receiver, ImplementationSymbol owner) {
+        this.role = role;
+        this.receiver = receiver;
+        this.owner = owner;
+        return this;
+    }
+
+    public Role getRole() {
+        return role;
+    }
+
+    /** Null for a plain function. */
+    public ComplexTypeSymbol getReceiver() {
+        return receiver;
+    }
+
+    public ImplementationSymbol getOwner() {
+        return owner;
     }
 
     public List<TypePiece> getParameterTypes() {

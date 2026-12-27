@@ -1,0 +1,8 @@
+# mode: dev
+# expect: `Nest` needs an endless number of copies of itself
+require: "sys.module/io";
+struct Nest<T> { deeper &.Nest<.arr<T>>, value T };
+begin: (void)
+  var nest &.Nest<.int> = null;
+  call: print(nest == null);
+end;

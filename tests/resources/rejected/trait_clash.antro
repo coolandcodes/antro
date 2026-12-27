@@ -1,0 +1,9 @@
+# mode: dev
+# expect: `walk` is in both `Walks` and `Strolls`, so `One` cannot implement both
+require: "sys.module/io";
+trait Walks { walk (void) .int };
+trait Strolls { walk (void) .int };
+impl One on Walks, Strolls { publ |> self&: walk (void) .int { retn 1; } };
+begin: (void)
+  call: print("x");
+end;

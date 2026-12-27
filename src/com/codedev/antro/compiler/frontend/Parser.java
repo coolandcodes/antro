@@ -242,7 +242,7 @@ public class Parser {
         boolean marked = parseEffectMarker();
         Token name = expect(IDENTIFIER, "Expected [function name] or [constant name] after ':'");
 
-        if (check(LPAREN)) {
+        if (matchAny(LPAREN, LESS)) {
             Function function = parseFunctionRest(name, true, marked);
             expect(SEMICOLON, "Expected ';' after [function body]");
             return function;
@@ -276,10 +276,11 @@ public class Parser {
     }
 
     private Function parseFunctionRest(Token name, boolean isGlobal, boolean marked) {
+        List<TypeParameter> typeParameters = parseTypeParameters();
         List<Parameter> params = parseParameters();
         ReturnSignature signature = parseReturnSignature();
         Block body = parseBlock("`function`", ReturnOwner.FUNCTION);
-        return new Function(name, params, signature, body, isGlobal, marked);
+        return new Function(name, typeParameters, params, signature, body, isGlobal, marked);
     }
 
     /**
@@ -477,7 +478,7 @@ public class Parser {
             Token member = expect(IDENTIFIER, "Expected [field name] or [function name]");
             if (check(LPAREN)) {
                 List<Parameter> params = parseParameters();
-                functions.add(new Function(member, params, parseReturnSignature(), null, false, false));
+                functions.add(new Function(member, List.of(), params, parseReturnSignature(), null, false, false));
             } else {
                 fields.add(new FieldDeclaration(member, parseType()));
             }
@@ -489,14 +490,38 @@ public class Parser {
     }
 
     /**
-     * implementation := impl, [ abstract ], identifier, [ binder, identifier ], implblock ;
+     * implementation := impl, [ abstract ], identifier, [ binder, identifier, { comma, identifier } ], 
+     *                   openbrace, [ implinherits ], { implinit | implentry | implfunction }, closebrace, terminator ;
+     * implinherits   := inherits, openbrace, ( multiply | identifier, { comma, identifier } ), closebrace, terminator ;
      */
     private Implementation parseImplementation() {
         advance(); // @HINT: consume the `IMPLEMENTATION` token and discard it
         boolean isAbstract = consumeIf(QUALIFIER);
         Token name = expect(IDENTIFIER, "Expected [implementation name] after `impl`");
-        Token traitName = consumeIf(MODIFIER) ? expect(IDENTIFIER, "Expected [trait name] after `on`") : null;
+        List<Token> parentNames = new ArrayList<>();
+        if (consumeIf(MODIFIER)) {
+            do {
+                parentNames.add(expect(IDENTIFIER, "Expected [trait name] or [abstract implementation name] after `on`"));
+            } while (consumeIf(COMMA));
+        }
         expect(LBRACE, "Expected '{' after [implementation name]");
+
+        List<Token> inheritedNames = new ArrayList<>();
+        if (consumeIf(INHERITS)) {
+            if (check(IDENTIFIER)) {
+                error(peek(), "Expected '{' after `inherits`; the names of the parents already stand after `on`");
+            }
+            expect(LBRACE, "Expected '{' after `inherits`");
+            if (check(STAR)) {
+                inheritedNames.add(advance());
+            } else {
+                do {
+                    inheritedNames.add(expect(IDENTIFIER, "Expected '*' or [inherited name]"));
+                } while (consumeIf(COMMA));
+            }
+            expect(RBRACE, "Expected '}' or ',' after [inherited name]");
+            expect(SEMICOLON, "Expected ';' after `inherits` block");
+        }
 
         List<ImplementationItem> items = new ArrayList<>();
         while (!check(RBRACE)) {
@@ -520,7 +545,7 @@ public class Parser {
                 expect(RPAREN, "Expected ')' after `self&`");
                 Block body = parseBlock("`entry`", ReturnOwner.FUNCTION);
                 items.add(new ImplementationItem(null, new Function(
-                    next, List.of(), ReturnSignature.NONE, body, false, false
+                    next, List.of(), List.of(), new ReturnSignature(null, true, false), body, false, false
                 ), null));
                 continue;
             }
@@ -536,7 +561,7 @@ public class Parser {
 
         expect(RBRACE, "Expected '}' after [`impl` body]");
         expect(SEMICOLON, "Expected ';' after [`impl` body]");
-        return new Implementation(name, isAbstract, traitName, items);
+        return new Implementation(name, isAbstract, parentNames, inheritedNames, items);
     }
 
     private boolean isVisibility(Token token) {
@@ -552,13 +577,13 @@ public class Parser {
         return switch (peek().getType()) {
             case IF -> parseIf();
             case WHILE -> parseWhile();
-            case DO -> parseDoWhile();
+            case DO -> parseDowhile();
             case FOR -> parseFor();
             case SWITCH -> parseSwitch();
             case VAR, CONST, STATIC -> {
-                /* @HINT: `var name (` starts a local function; everything else is a variable */
+                /* @HINT: `var name (` or `var name <` starts a local function; everything else is a variable */
                 if (check(VAR) && peekSecond().getType() == IDENTIFIER
-                        && lookAhead(3).getType() == LPAREN) {
+                        && (lookAhead(3).getType() == LPAREN || lookAhead(3).getType() == LESS)) {
                     advance();
                     Function function = parseFunctionRest(advance(), false, false);
                     consumeIf(SEMICOLON);
@@ -635,10 +660,14 @@ public class Parser {
 
         /* @HINT: `priv |> age = $age;` is only meaningful inside `init` */
         if (insideInit && isVisibility(token) && peekSecond().getType() == CONS) {
-            /* @TODO: Keep the visibility once `impl` blocks reach code generation */
-            advance();
-            advance();
-            token = peek();
+            Token visibility = advance();
+            advance(); // @HINT: consume the `CONS` token and discard it
+            Token name = expect(IDENTIFIER, "Expected [field name] after '|>'");
+            TypeRef type = isTypeStart() ? parseType() : null;
+            expect(ASSIGN, "Expected '=' after [field name]");
+            Expr value = parseExpression();
+            expect(SEMICOLON, "Expected ';' after [field value]");
+            return new FieldDefinition(visibility, name, type, value);
         }
 
         Expr prefix = null;
@@ -726,13 +755,13 @@ public class Parser {
         return new While(token, condition, parseBlock("`while`", returnOwner));
     }
 
-    private Stmt parseDoWhile() {
+    private Stmt parseDowhile() {
         Token token = advance(); // @HINT: consume the `DO` token and keep it
         Block body = parseBlock("`do`", returnOwner);
         expect(WHILE, "Expected `while` after [do block]");
         Expr condition = parseCondition("while");
         consumeIf(SEMICOLON);
-        return new DoWhile(token, body, condition);
+        return new Dowhile(token, body, condition);
     }
 
     /**
@@ -1326,16 +1355,21 @@ public class Parser {
        ========================= */
 
     /**
-     * callexpression := call, cursor, fieldaccess, [ joiner, ( identifier | new ) ],
+     * supercallee    := super, [ cursor, identifier ], joiner, ( "init" | "entry" ) ;
+     * callexpression := call, cursor, ( supercallee | [ place, joiner ], ( identifier | new ), [ typearguments ] ),
      *                   openbracket, [ assignment, { comma, assignment } ], closebracket ;
      */
     private Call parseCallExpression() {
         expect(CALL, "Expected `call`");
         expect(COLON, "Expected ':' after `call`");
-        setExpectationForTokenType(IDENTIFIER, "Expected [function name]");
+        if (!check(SUPER)) setExpectationForTokenType(IDENTIFIER, "Expected [function name]");
 
         Token name = advance();
         Expr callee = null;
+        boolean isSuper = name.getType() == SUPER;
+        if (isSuper && !matchAny(COLON, JOINER)) {
+            setExpectationForLookAhead("Expected '::' after `super`");
+        }
 
         if (matchAny(COLON, LBRACKET, JOINER)) {
             callee = new Variable(name);
@@ -1357,6 +1391,17 @@ public class Parser {
                 setExpectationForLookAhead("Expected [function name] or `new` after '::'");
             }
             name = advance();
+            if (isSuper && !name.getImage().equals("init") && !name.getImage().equals("entry")) {
+                error(name, "Expected `init` or `entry` after `super::`; call other functions of a parent with `self::`");
+            }
+        }
+
+        List<TypeRef> typeArguments = new ArrayList<>();
+        if (!isSuper && consumeIf(LESS)) {
+            do {
+                typeArguments.add(parseType());
+            } while (consumeIf(COMMA));
+            closeTypeArguments();
         }
 
         expect(LPAREN, "Expected '(' after [function name]");
@@ -1368,7 +1413,7 @@ public class Parser {
         }
         Token paren = expect(RPAREN, "Expected ')' or ',' after [function argument]");
 
-        return new Call(name, callee, paren, args);
+        return new Call(name, callee, typeArguments, paren, args);
     }
 
     /**

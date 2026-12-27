@@ -11,13 +11,17 @@ import java.util.function.Predicate;
 import com.codedev.antro.compiler.frontend.ast.ExpressionSubTreePrinter;
 import com.codedev.antro.compiler.frontend.ast.StatementSubTreeResolver;
 import com.codedev.antro.compiler.frontend.ast.rules.*;
+import com.codedev.antro.compiler.frontend.ast.support.BasicTypeSymbol;
 import com.codedev.antro.compiler.frontend.ast.support.CallableTypeSymbol;
+import com.codedev.antro.compiler.frontend.ast.support.ImplementationSymbol;
+import com.codedev.antro.compiler.frontend.ast.support.TraitSymbol;
 import com.codedev.antro.compiler.frontend.ast.vocabulary.Expr;
 import com.codedev.antro.compiler.frontend.ast.vocabulary.Stmt;
 import com.codedev.antro.compiler.frontend.lexer.Token;
 import com.codedev.antro.compiler.frontend.typing.BuildMode;
 import com.codedev.antro.compiler.frontend.typing.DiagnosticBag;
 import com.codedev.antro.compiler.frontend.typing.SemanticModel;
+import com.codedev.antro.compiler.frontend.typing.TypePiece;
 
 /*
  * Antro Compiler Project
@@ -47,6 +51,7 @@ public final class EffectAnalyzer {
         private Token directEffect = null;
         private Token directPanic = null;
         private boolean hasLoop = false;
+        private boolean sends = false;
 
         private Facts(SemanticModel.FunctionBody body) {
             this.body = body;
@@ -57,7 +62,8 @@ public final class EffectAnalyzer {
         }
     }
 
-    private final SemanticModel model;
+    private final SemanticModel main;
+    private SemanticModel model; // @INFO: of the function that is being looked at
     private final BuildMode mode;
     private final DiagnosticBag diagnostics;
     private final Map<CallableTypeSymbol, Facts> graph = new LinkedHashMap<>();
@@ -65,30 +71,74 @@ public final class EffectAnalyzer {
     // @INFO: Kept apart from the AST, as every result of an analysis
     private Set<CallableTypeSymbol> effectful = Set.of();
     private Set<CallableTypeSymbol> looping = Set.of();
+    private Set<CallableTypeSymbol> sending = Set.of();
 
     public EffectAnalyzer(SemanticModel model, BuildMode mode, DiagnosticBag diagnostics) {
+        this.main = model;
         this.model = model;
         this.mode = mode;
         this.diagnostics = diagnostics;
     }
 
     public void check() {
-        for (SemanticModel.FunctionBody body : model.getFunctions()) {
+        for (SemanticModel.FunctionBody body : main.getFunctions()) {
+            model = body.model();
             graph.put(body.symbol(), collect(body));
         }
         effectful = spread(facts -> facts.directEffect != null);
         looping = spread(facts -> facts.hasLoop);
+        sending = spread(facts -> facts.sends);
 
         for (Facts facts : graph.values()) {
+            model = facts.body.model();
             checkMarker(facts);
             checkNames(facts);
             checkRegions(facts);
         }
+        checkSharedConstants();
     }
 
     /** Whether a function does I/O, by itself or through what it calls. */
     public boolean doesIO(CallableTypeSymbol symbol) {
         return symbol.getBinding() != null ? symbol.getBinding().effectful() : effectful.contains(symbol);
+    }
+
+    /** The functions that a call can end up in. */
+    private List<CallableTypeSymbol> targetsOf(CallableTypeSymbol callee) {
+        List<CallableTypeSymbol> targets = new ArrayList<>();
+        switch (callee.getRole()) {
+            case TRAIT_METHOD -> {
+                TraitSymbol trait = (TraitSymbol) callee.getReceiver();
+                for (ImplementationSymbol implementation : main.getImplementations()) {
+                    if (implementation.findMissing(trait) != null) continue;
+                    ImplementationSymbol.Slot slot =
+                        implementation.findPublic(callee.getName(), ImplementationSymbol::hasPublicMethod).get(0);
+                    if (implementation.getCompiled().get(slot) instanceof CallableTypeSymbol target) targets.add(target);
+                }
+            }
+            case CREATE -> {
+                ImplementationSymbol implementation = (ImplementationSymbol) callee.getReceiver();
+                for (String name : List.of("init()", "entry()")) {
+                    if (implementation.getCompiled().get(new ImplementationSymbol.Slot(implementation, name))
+                            instanceof CallableTypeSymbol target) targets.add(target);
+                }
+            }
+            case SPAWN -> { } // @HINT: runs in a fibre of its own
+            default -> targets.add(callee);
+        }
+        return targets;
+    }
+
+    /** Whether a call can send a message to an actor, or start one. */
+    private boolean isMessage(Call call, CallableTypeSymbol callee) {
+        return switch (callee.getRole()) {
+            case SPAWN -> true;
+            case METHOD -> ((ImplementationSymbol) callee.getReceiver()).isActor()
+                && !(call.getCallee() instanceof Variable variable && variable.getIdentifier().getImage().equals("self"));
+            case TRAIT_METHOD -> main.getImplementations().stream()
+                .anyMatch(one -> one.isActor() && one.findMissing((TraitSymbol) callee.getReceiver()) == null);
+            default -> false;
+        };
     }
 
     private Block blockOf(SemanticModel.FunctionBody body) {
@@ -102,7 +152,8 @@ public final class EffectAnalyzer {
             public Void visitCall(Call expr) {
                 CallableTypeSymbol callee = model.getCall(expr);
                 if (callee != null) {
-                    facts.callees.add(callee);
+                    facts.callees.addAll(targetsOf(callee));
+                    facts.sends |= isMessage(expr, callee);
                     if (callee.getBinding() != null && callee.getBinding().effectful() && facts.directEffect == null) {
                         facts.directEffect = expr.getIdentifier();
                     }
@@ -135,7 +186,7 @@ public final class EffectAnalyzer {
             }
 
             @Override public Void visitWhile(While stmt) { facts.hasLoop = true; return super.visitWhile(stmt); }
-            @Override public Void visitDoWhile(DoWhile stmt) { facts.hasLoop = true; return super.visitDoWhile(stmt); }
+            @Override public Void visitDowhile(Dowhile stmt) { facts.hasLoop = true; return super.visitDowhile(stmt); }
             @Override public Void visitFor(For stmt) { facts.hasLoop = true; return super.visitFor(stmt); }
             @Override public Void visitForIn(ForIn stmt) { facts.hasLoop = true; return super.visitForIn(stmt); }
         }.visitBlock(blockOf(body));
@@ -159,6 +210,57 @@ public final class EffectAnalyzer {
             }
         }
         return found;
+    }
+
+    /**
+     * Actors run at the same time, so none of them may touch memory that others
+     * can see. Global constants are the only memory with that problem.
+     */
+    private void checkSharedConstants() {
+        Set<CallableTypeSymbol> inActors = new HashSet<>();
+        java.util.Deque<CallableTypeSymbol> pending = new java.util.ArrayDeque<>();
+        for (ImplementationSymbol implementation : main.getImplementations()) {
+            if (!implementation.isActor()) continue;
+            for (Facts facts : graph.values()) {
+                if (facts.body.symbol().getReceiver() == implementation) pending.add(facts.body.symbol());
+            }
+        }
+        while (!pending.isEmpty()) {
+            CallableTypeSymbol symbol = pending.pop();
+            if (!graph.containsKey(symbol) || !inActors.add(symbol)) continue;
+            pending.addAll(graph.get(symbol).callees);
+        }
+
+        for (CallableTypeSymbol symbol : inActors) {
+            Facts facts = graph.get(symbol);
+            SemanticModel own = facts.body.model();
+            new StatementSubTreeResolver() {
+                @Override
+                public Void visitVariable(Variable expr) {
+                    check(own.getVariable(expr), expr.getAnchor());
+                    return null;
+                }
+
+                @Override
+                public Void visitFieldAccess(FieldAccess expr) {
+                    check(own.getVariable(expr), expr.getAnchor());
+                    return super.visitFieldAccess(expr);
+                }
+
+                private void check(BasicTypeSymbol variable, Token at) {
+                    if (variable == null || !variable.isGlobal() || variable.getType() == null) return;
+                    TypePiece type = variable.getType();
+                    if (type.isNumeric() || type.is(TypePiece.Kind.BOOLEAN) || type.is(TypePiece.Kind.STRING) || type.isUnknown()) return;
+                    diagnostics.error(facts.fileName(), at, "an actor cannot use the global `" + variable.getName()
+                        + "`, because other actors could change it at the same time", "pass a copy of it to the actor in a message");
+                }
+
+                @Override
+                public Void visitFunction(Function stmt) {
+                    return null;
+                }
+            }.visitBlock(blockOf(facts.body));
+        }
     }
 
     /* =========================
@@ -190,7 +292,12 @@ public final class EffectAnalyzer {
 
     private void checkNames(Facts facts) {
         Function function = facts.body.function();
-        if (function == null) return;
+        if (function == null || facts.body.symbol().getRole() == CallableTypeSymbol.Role.INIT
+            || facts.body.symbol().getRole() == CallableTypeSymbol.Role.ENTRY) return;
+
+        /* @HINT: A trait settles the names of its functions, so an implementation cannot follow the convention by itself */
+        if (facts.body.symbol().getReceiver() instanceof ImplementationSymbol implementation
+            && implementation.getAllTraits().stream().anyMatch(trait -> trait.getFunctions().containsKey(function.getName().getImage()))) return;
 
         String name = function.getName().getImage();
         boolean isFatal = name.startsWith("FATAL_") || name.startsWith("UNSTABLE_FATAL_");
@@ -250,10 +357,6 @@ public final class EffectAnalyzer {
             }
 
             private void handle(Synchronize sync, int outside) {
-                /* @TODO: Compile these once the runtime has fibres */
-                diagnostics.error(facts.fileName(), sync.getToken(),
-                    "`" + sync.getToken().getImage() + "` is parsed but cannot be compiled yet; it needs fibres in the runtime");
-
                 switch (sync.getToken().getType()) {
                     case SYNC -> open.add(sync);
                     case RELEASE -> {
@@ -304,9 +407,9 @@ public final class EffectAnalyzer {
             }
 
             @Override
-            public Void visitDoWhile(DoWhile stmt) {
+            public Void visitDowhile(Dowhile stmt) {
                 warnLoop(stmt.getToken(), isEndless(stmt.getCondition(), stmt.getBody()));
-                return super.visitDoWhile(stmt);
+                return super.visitDowhile(stmt);
             }
 
             @Override
@@ -325,11 +428,15 @@ public final class EffectAnalyzer {
             public Void visitCall(Call expr) {
                 CallableTypeSymbol callee = model.getCall(expr);
                 if (callee != null && !open.isEmpty()) {
-                    if (doesIO(callee)) {
+                    if (isMessage(expr, callee) || sending.contains(callee)) {
+                        diagnostics.error(facts.fileName(), expr.getIdentifier(),
+                            "`" + callee.getName() + "` sends a message, and the fibre may have to wait for it",
+                            "move the call outside the region");
+                    } else if (targetsOf(callee).stream().anyMatch(EffectAnalyzer.this::doesIO)) {
                         diagnostics.error(facts.fileName(), expr.getIdentifier(),
                             "`" + callee.getName() + "` does I/O, which would stop every fibre on this core until the region ends",
                             "move the call outside the region");
-                    } else if (looping.contains(callee)) {
+                    } else if (targetsOf(callee).stream().anyMatch(looping::contains)) {
                         diagnostics.warning(facts.fileName(), expr.getIdentifier(),
                             "`" + callee.getName() + "` has a loop, and the fibre cannot yield inside a synchronized region",
                             "move the call outside the region");

@@ -1,0 +1,7 @@
+# mode: dev
+# expect: `plain` is not generic, so it takes no types between `<` and `>`
+require: "sys.module/io";
+def: plain(a .int) .int { retn a; };
+begin: (void)
+  call: print(call: plain<.int>(3));
+end;

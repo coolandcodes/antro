@@ -14,6 +14,7 @@ import com.codedev.antro.compiler.frontend.ast.rules.MatchArm;
 import com.codedev.antro.compiler.frontend.ast.support.BasicTypeSymbol;
 import com.codedev.antro.compiler.frontend.ast.support.CallableTypeSymbol;
 import com.codedev.antro.compiler.frontend.ast.support.EnumVariant;
+import com.codedev.antro.compiler.frontend.ast.support.ImplementationSymbol;
 import com.codedev.antro.compiler.frontend.ast.vocabulary.Attribution;
 import com.codedev.antro.compiler.frontend.modules.CompilationUnit;
 
@@ -28,13 +29,14 @@ import com.codedev.antro.compiler.frontend.modules.CompilationUnit;
  * Everything that the analysis stages find out about the AST.
  *
  * @INFO: Facts about a node are stored here under its ID; the node itself 
- * never changes. Parts of a node that have no ID of their own (a parameter, a 
+ * never changes. Generic functions and the functions of abstract implementations
+ * are compiled more than once, and every copy has a model of its own. Parts of a node that have no ID of their own (a parameter, a 
  * declared name, a match arm) are looked up by identity.
  */
 public final class SemanticModel {
 
     /** A function with a body: a definition, or the `begin` block. */
-    public record FunctionBody(CallableTypeSymbol symbol, Function function, MainBlock mainBlock, CompilationUnit unit) {}
+    public record FunctionBody(CallableTypeSymbol symbol, Function function, MainBlock mainBlock, CompilationUnit unit, SemanticModel model) {}
 
     private final Map<String, TypePiece> types = new HashMap<>();
     private final Map<String, Object> constants = new HashMap<>();
@@ -48,7 +50,62 @@ public final class SemanticModel {
     private final Map<MatchArm, EnumVariant> armVariants = new IdentityHashMap<>();
     private final Map<Object, TypePiece> writtenTypes = new IdentityHashMap<>();
 
-    private final List<FunctionBody> functions = new ArrayList<>();
+    private final Map<Object, ImplementationSymbol.Slot> slots = new IdentityHashMap<>();
+    private final Map<Attribution, EnumVariant> wrappers = new IdentityHashMap<>();
+    private final Map<Attribution, NullCheck> nullChecks = new IdentityHashMap<>();
+
+    private final List<FunctionBody> functions;
+    private final List<ImplementationSymbol> implementations;
+
+    /** What to report when a value could still be null where it must not be. */
+    public record NullCheck(String message, String help) {}
+
+    public SemanticModel() {
+        this.functions = new ArrayList<>();
+        this.implementations = new ArrayList<>();
+    }
+
+    /** A model for one copy of a function. It shares the list of functions with the main model. */
+    public SemanticModel(SemanticModel main) {
+        this.functions = main.functions;
+        this.implementations = main.implementations;
+    }
+
+    /** The field of an implementation that an expression or a `FieldDefinition` is about. */
+    public void setSlot(Object node, ImplementationSymbol.Slot slot) {
+        slots.put(node, slot);
+    }
+
+    public ImplementationSymbol.Slot getSlot(Object node) {
+        return slots.get(node);
+    }
+
+    /** Record that a struct literal is the only value of an enum item, as in `const x .E of ITEM = [a = 1];`. */
+    public void setWrapper(Attribution literal, EnumVariant variant) {
+        wrappers.put(literal, variant);
+    }
+
+    public EnumVariant getWrapper(Attribution literal) {
+        return wrappers.get(literal);
+    }
+
+    /** Leave it to the flow analysis to prove that a variable is not null here. */
+    public void setNullCheck(Attribution node, NullCheck check) {
+        nullChecks.put(node, check);
+    }
+
+    public NullCheck getNullCheck(Attribution node) {
+        return nullChecks.get(node);
+    }
+
+    public void addImplementation(ImplementationSymbol implementation) {
+        implementations.add(implementation);
+    }
+
+    /** Every implementation that can be created. */
+    public List<ImplementationSymbol> getImplementations() {
+        return implementations;
+    }
 
     public void setType(Attribution node, TypePiece type) {
         types.put(node.getNodeId(), type);

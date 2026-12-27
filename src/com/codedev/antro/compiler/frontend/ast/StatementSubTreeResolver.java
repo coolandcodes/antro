@@ -158,7 +158,7 @@ public class StatementSubTreeResolver implements Stmt.Visitor<Void>, Expr.Visito
     }
 
     @Override
-    public Void visitDoWhile(DoWhile stmt) {
+    public Void visitDowhile(Dowhile stmt) {
         walk(stmt.getBody());
         walk(stmt.getCondition());
         return null;
@@ -247,6 +247,12 @@ public class StatementSubTreeResolver implements Stmt.Visitor<Void>, Expr.Visito
     @Override
     public Void visitSynchronize(Synchronize stmt) {
         walk(stmt.getTarget());
+        return null;
+    }
+
+    @Override
+    public Void visitFieldDefinition(FieldDefinition stmt) {
+        walk(stmt.getValue());
         return null;
     }
 

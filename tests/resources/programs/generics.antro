@@ -1,0 +1,117 @@
+require: "sys.module/io";
+require: "asserts.module";
+
+struct LinkedNode<T> {
+  next &.LinkedNode<T>,
+  value T
+}
+
+struct Pair<A, B=.str> { first A, second B };
+
+enum LinkedList<T=.int> {
+  publ ELEM_NODE (.LinkedNode<T>),
+  publ NIL (.nil)
+}
+
+enum Maybe<T> { publ SOME (T), publ NONE };
+
+const last_item .LinkedList<.bool> of ELEM_NODE = [next=null, value=true];
+
+def: first<T>(items .arr<T>, fallback T) T {
+  if (call: items::length() == 0) { retn fallback; }
+  retn items[0];
+};
+
+def: largest<T>(a T, b T) T { retn a > b ? a : b; };
+
+def: make<T=.long>(size .int) T[] {
+  var items T[] = @{};
+  for (_i in 0..size) { call: items::push(0); }
+  retn items;
+};
+
+def: prepend<T>(head &.LinkedNode<T>, value T) .LinkedNode<T> {
+  retn LinkedNode[next = head, value = value];
+};
+
+def: sum<T>(head &.LinkedNode<T>, start T) T {
+  var total = start;
+  var node = head;
+  while (node != null) {
+    total += node:value;
+    node = node:next;
+  }
+  retn total;
+};
+
+def: find<T>(items T[], wanted T) .Maybe<.int> {
+  var position = 0;
+  for (item in items) {
+    if (item == wanted) { retn Maybe:SOME[position]; }
+    position++;
+  }
+  retn Maybe:NONE;
+};
+
+def: <%IO> show<T>(value T) { call: print(f"{call: getType(value)}: {value}"); };
+
+def: swap<A, B>(pair .Pair<A, B>) .Pair<B, A> { retn Pair[first = pair:second, second = pair:first]; };
+
+trait Box { size (void) .int };
+
+impl Crate on Box {
+  init (void) void { priv |> things .str[] = @{}; }
+  publ |> self&: size (void) .int { retn call: self:things::length(); }
+  publ |> self&: put<T>(thing T) .int {
+    call: self:things::push(f"{thing}");
+    retn call: self::size();
+  }
+};
+
+begin: (void)
+  call: print(call: first(@{ 7, 8 }, 0));
+  call: print(call: first(@{ "x", "y" }, "none"));
+  var empty .double[] = @{};
+  call: print(call: first(empty, 2.5));
+  call: print(call: largest(3, 9));
+  call: print(call: largest("pear", "apple"));
+  var wide .long = 5000000000;
+  call: print(call: largest(wide, 1));
+  call: print(call: make<.int>(3));
+  call: print(call: getType(call: make(2)));
+
+  var list .LinkedNode<.int> = LinkedNode[next = null, value = 1];
+  list = call: prepend(list, 2);
+  list = call: prepend(list, 3);
+  call: print(call: sum(list, 0));
+
+  const found = call: find(@{ "a", "b", "c" }, "c");
+  match (found .Maybe<.int>) {
+    .Maybe<.int> of SOME => { call: print(f"found at {found[0]}"); },
+    _ => { call: print("not found"); }
+  };
+  const missing = call: find(@{ 1, 2 }, 5);
+  call: print(missing);
+
+  call: show(true);
+  call: show('q');
+  const pair .Pair<.int, .str> = [first = 4, second = "four"];
+  const turned = call: swap(pair);
+  call: print(turned:first + " " + turned:second);
+  const guessed = Pair[first = 1.5, second = false];
+  call: print(guessed);
+
+  match (last_item .LinkedList<.bool>) {
+    .LinkedList<.bool> of ELEM_NODE => { call: print(last_item[0]:value); },
+    _ => { call: print("empty"); }
+  };
+
+  var twice<T>(value T) T { retn value + value; }
+  call: print(call: twice(21) + call: twice(4));
+  call: print(call: twice("ab"));
+
+  const crate = call: Crate::new();
+  call: crate::put(5);
+  call: crate::put("six");
+  call: print(call: crate::put(7.5));
+end;

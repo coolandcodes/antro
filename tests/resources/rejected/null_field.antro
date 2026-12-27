@@ -1,0 +1,8 @@
+# mode: dev
+# expect: copy it into a variable and compare that with `null` first
+require: "sys.module/io";
+struct Box { text &.str };
+begin: (void)
+  const box = Box[text = "a"];
+  if (box:text != null) { var text .str = box:text; call: print(text); }
+end;

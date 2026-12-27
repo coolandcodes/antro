@@ -1,0 +1,8 @@
+# mode: dev
+# expect: `grow` needs an endless number of copies of itself
+require: "sys.module/io";
+struct Wrap<T> { inner T };
+def: grow<T>(value T, left .int) .int { if (left == 0) { retn 0; } retn call: grow(Wrap[inner = value], left - 1); };
+begin: (void)
+  call: print(call: grow(1, 3));
+end;

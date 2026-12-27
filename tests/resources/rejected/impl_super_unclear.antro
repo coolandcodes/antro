@@ -1,0 +1,15 @@
+# mode: dev
+# expect: more than one parent of `One` has an `init`
+require: "sys.module/io";
+trait Walks { walk (void) .int };
+impl abstract Base on Walks {
+  init ($age .int) void { priv |> age = $age; }
+  publ |> self&: walk (void) .int { retn self:age; }
+  publ |> self&: name (void) .str { retn "base"; }
+  priv |> self&: hidden (void) .int { retn 1; }
+};
+impl abstract More { init (void) void { priv |> x = 1; } };
+impl One on Base, More { init (void) void { call: super::init(1); call: super:More::init(); } };
+begin: (void)
+  call: print("x");
+end;

@@ -1,0 +1,14 @@
+# mode: dev
+# expect: `One` does not set up its parent `Base`
+require: "sys.module/io";
+trait Walks { walk (void) .int };
+impl abstract Base on Walks {
+  init ($age .int) void { priv |> age = $age; }
+  publ |> self&: walk (void) .int { retn self:age; }
+  publ |> self&: name (void) .str { retn "base"; }
+  priv |> self&: hidden (void) .int { retn 1; }
+};
+impl One on Base { };
+begin: (void)
+  call: print("x");
+end;

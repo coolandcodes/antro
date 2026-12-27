@@ -1,0 +1,14 @@
+# mode: dev
+# expect: this code can never run
+require: "sys.module/io";
+def: pick(a .int) .int {
+  while (true) {
+    if (a > 3) { retn a; }
+    a++;
+  }
+  call: print("never");
+  retn 0;
+};
+begin: (void)
+  call: print(call: pick(1));
+end;

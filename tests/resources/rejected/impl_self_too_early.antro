@@ -1,0 +1,7 @@
+# mode: dev
+# expect: `self` cannot be used before the field `age` has a value
+require: "sys.module/io";
+impl One { init (void) void { call: self::show(); priv |> age = 1; } publ |> self&: show (void) void { call: print(self:age); } };
+begin: (void)
+  call: print("x");
+end;

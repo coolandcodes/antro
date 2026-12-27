@@ -1,0 +1,85 @@
+require: "sys.module/io";
+require: "sys.module/time";
+require: "errors.module";
+
+# Measures what the optimizer of antroc adds to what clang does:
+#
+#   antroc --optimize optimizer.antro     both
+#   antroc --no-optimize optimizer.antro  neither
+
+struct Vector { x .double, y .double };
+
+trait Shape { area (scale .double) .double };
+
+impl Square on Shape {
+  init ($side .double) void { priv |> side = $side; }
+  publ |> self&: area (scale .double) .double { retn self:side * self:side * scale; }
+};
+
+impl Circle on Shape {
+  init ($radius .double) void { priv |> radius = $radius; }
+  publ |> self&: area (scale .double) .double { retn 3.14159 * self:radius * self:radius * scale; }
+};
+
+def: add(a .Vector, b .Vector) .Vector { retn Vector[x = a:x + b:x, y = a:y + b:y]; };
+
+def: UNSAFE_check(n .int) .int ->> .Err {
+  if (n < 0) {
+    var error = call: Error::new("negative");
+    eject_on error;
+  }
+  retn n % 7;
+};
+
+def: larger<T>(a T, b T) T { retn a > b ? a : b; };
+
+def: vectors(count .int) .double {
+  var sum = Vector[x = 0.0, y = 0.0];
+  for (_i in 0..count) { sum = call: add(sum, Vector[x = 1.0, y = 0.5]); }
+  retn sum:x + sum:y;
+};
+
+def: errors(count .int) .int {
+  var total = 0;
+  var error = call: Error::new("sum");
+  for (i in 0..count) { total += call: UNSAFE_check(i) -> eject_on error -> use { retn 0; }; }
+  retn total;
+};
+
+def: shapes(count .int) .double {
+  const square .Shape = call: Square::new(2.0);
+  const circle .Shape = call: Circle::new(1.0);
+  var total = 0.0;
+  for (i in 0..count) {
+    total += call: square::area(1.0);
+    if (i % 2 == 0) { total += call: circle::area(0.5); }
+  }
+  retn total;
+};
+
+def: maximum(count .int) .int {
+  var best = 0;
+  for (i in 0..count) { best = call: larger(best, (i * 37) % 1001); }
+  retn best;
+};
+
+def: <%IO> report(name .str, start .long, count .int, result .any) void {
+  const spent = call: monotonic() - start;
+  call: print(f"{name}: {spent * 100 / count} ns per 100 turns (result {result})");
+};
+
+begin: (void)
+  const count = 5000000;
+  var start = call: monotonic();
+  const a = call: vectors(count);
+  call: report("small objects", start, count, a);
+  start = call: monotonic();
+  const b = call: errors(count * 10);
+  call: report("checked errors", start, count * 10, b);
+  start = call: monotonic();
+  const c = call: shapes(count * 10);
+  call: report("trait calls", start, count * 10, c);
+  start = call: monotonic();
+  const d = call: maximum(count * 10);
+  call: report("generic function", start, count * 10, d);
+end;

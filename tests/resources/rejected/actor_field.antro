@@ -1,0 +1,9 @@
+# mode: dev
+# expect: the fields of an actor cannot be read or changed from outside
+require: "sys.module/io";
+require: "actors.module";
+impl Counter on Actor { init (void) void { publ |> count = 0; } publ |> self&: add (n .int) void { self:count += n; } priv |> self&: reset (void) void { self:count = 0; } };
+begin: (void)
+  const counter = call: Counter::spawn();
+  call: print(counter:count);
+end;

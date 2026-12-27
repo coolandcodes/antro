@@ -1,6 +1,9 @@
 package com.codedev.antro.compiler.frontend.typing;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -12,7 +15,12 @@ import com.codedev.antro.compiler.frontend.ast.support.BasicTypeSymbol;
 import com.codedev.antro.compiler.frontend.ast.support.CallableTypeSymbol;
 import com.codedev.antro.compiler.frontend.ast.support.ComplexTypeSymbol;
 import com.codedev.antro.compiler.frontend.ast.support.EnumVariant;
+import com.codedev.antro.compiler.frontend.ast.support.GenericSymbol;
+import com.codedev.antro.compiler.frontend.ast.support.ImplementationSymbol;
+import com.codedev.antro.compiler.frontend.ast.support.ImplementationSymbol.Slot;
 import com.codedev.antro.compiler.frontend.ast.support.Symbol;
+import com.codedev.antro.compiler.frontend.ast.support.TraitSymbol;
+import com.codedev.antro.compiler.frontend.ast.support.TypeParameterSymbol;
 import com.codedev.antro.compiler.frontend.ast.support.semantics.LexicalScopeChain;
 import com.codedev.antro.compiler.frontend.ast.vocabulary.Expr;
 import com.codedev.antro.compiler.frontend.ast.vocabulary.Stmt;
@@ -41,8 +49,19 @@ public final class TypeChecker {
     private final List<CompilationUnit> units;
     private final RuntimeLibrary library;
     private final BuildMode mode;
-    private final DiagnosticBag diagnostics;
-    private final SemanticModel model = new SemanticModel();
+    private DiagnosticBag diagnostics;
+
+    // @INFO: Every copy of a generic or inherited function fills a model of its own
+    private final SemanticModel mainModel = new SemanticModel();
+    private SemanticModel model = mainModel;
+
+    // @INFO: Copies of generic functions whose body still has to be checked
+    private final Deque<Runnable> pendingCopies = new ArrayDeque<>();
+    private static final int MAX_COPY_DEPTH = 64;
+    private static final int MAX_CALL_DEPTH = 48;
+    private static final int LONGEST_TITLE = 100;
+    private int copyDepth = 0;
+    private String copyOrigin = null;
 
     private CompilationUnit unit;
     private LexicalScopeChain currentScope;
@@ -55,6 +74,14 @@ public final class TypeChecker {
     private boolean insideDefer = false;
     private TypePiece useBlockType = null;
     private MatchResult matchResult = null;
+    private TypePiece expectedType = null;
+
+    // @INFO: Set inside an `impl`: the type of `self`, and the `impl` whose code this is
+    private ImplementationSymbol receiver = null;
+    private ImplementationSymbol view = null;
+    private boolean registerFunctions = true;
+    private ImplementationSymbol discovering = null;
+    private final Set<ImplementationSymbol> discovered = new HashSet<>();
 
     /** The type that the arms of a `match` agree on; null until the first arm settles it. */
     private static final class MatchResult {
@@ -86,11 +113,12 @@ public final class TypeChecker {
        ========================= */
 
     private void error(Token token, String message) {
-        diagnostics.error(unit.getFileName(), token, message);
+        error(token, message, null);
     }
 
     private void error(Token token, String message, String help) {
-        diagnostics.error(unit.getFileName(), token, message, help);
+        String origin = copyOrigin == null ? help : (help == null ? "" : help + "; ") + copyOrigin;
+        diagnostics.error(unit.getFileName(), token, message, origin);
     }
 
     private void warning(Token token, String message, String help) {
@@ -111,12 +139,14 @@ public final class TypeChecker {
             enter(next);
             for (Stmt definition : unit.getProgram().getDefinitions()) completeType(definition);
         }
+        List<ImplementationSymbol> implementations = declareImplementations();
         for (CompilationUnit next : units) {
             enter(next);
             for (Stmt definition : unit.getProgram().getDefinitions()) {
                 if (definition instanceof Function function) declareFunction(function);
             }
         }
+        completeImplementations(implementations);
         for (CompilationUnit next : units) {
             enter(next);
             for (Stmt definition : unit.getProgram().getDefinitions()) {
@@ -135,7 +165,9 @@ public final class TypeChecker {
             }
             if (unit.getProgram().getMainBlock() != null) checkMain(unit.getProgram().getMainBlock());
         }
-        return model;
+        for (ImplementationSymbol implementation : implementations) checkImplementation(implementation);
+        while (!pendingCopies.isEmpty()) pendingCopies.poll().run();
+        return mainModel;
     }
 
     private void enter(CompilationUnit next) {
@@ -168,80 +200,153 @@ public final class TypeChecker {
 
     private void declareType(Stmt definition) {
         switch (definition) {
-            case Struct struct -> {
-                if (!struct.getTypeParameters().isEmpty()) {
-                    declareUnsupported(struct.getName(), "generic types");
-                    return;
-                }
-                define("." + struct.getName().getImage(),
-                    new ComplexTypeSymbol(struct.getName().getImage(), Symbol.Kind.STRUCT, unit.getFileName()), struct.getName());
+            case Struct struct -> define("." + struct.getName().getImage(), struct.getTypeParameters().isEmpty()
+                ? new ComplexTypeSymbol(struct.getName().getImage(), Symbol.Kind.STRUCT, unit.getFileName())
+                : new GenericSymbol(struct.getName().getImage(), struct, struct.getTypeParameters(), unit, currentScope),
+                struct.getName());
+            case Enumeration enumeration -> define("." + enumeration.getName().getImage(), enumeration.getTypeParameters().isEmpty()
+                ? new ComplexTypeSymbol(enumeration.getName().getImage(), Symbol.Kind.ENUM, unit.getFileName())
+                : new GenericSymbol(enumeration.getName().getImage(), enumeration, enumeration.getTypeParameters(), unit, currentScope),
+                enumeration.getName());
+            case Trait trait -> {
+                String name = trait.getName().getImage();
+                boolean isActor = name.equals(TraitSymbol.ACTOR) && unit.getFileName().startsWith("<antro>/actors.module/");
+                define("." + name, new TraitSymbol(name, unit.getFileName(), isActor), trait.getName());
             }
-            case Enumeration enumeration -> {
-                if (!enumeration.getTypeParameters().isEmpty()) {
-                    declareUnsupported(enumeration.getName(), "generic types");
-                    return;
-                }
-                define("." + enumeration.getName().getImage(),
-                    new ComplexTypeSymbol(enumeration.getName().getImage(), Symbol.Kind.ENUM, unit.getFileName()), enumeration.getName());
-            }
-            case Trait trait -> declareUnsupported(trait.getName(), "`trait` declarations");
-            case Implementation implementation -> declareUnsupported(implementation.getName(), "`impl` blocks");
+            case Implementation implementation -> define(
+                "." + implementation.getName().getImage(), new ImplementationSymbol(implementation, unit), implementation.getName()
+            );
             default -> { }
         }
-    }
-
-    /* @TODO: Compile traits, implementations and generic types */
-    private void declareUnsupported(Token name, String what) {
-        define("." + name.getImage(), new InvalidSymbol(name.getImage()), name);
-        error(name, what + " are parsed but cannot be compiled yet");
     }
 
     private void completeType(Stmt definition) {
         if (definition instanceof Struct struct
                 && currentScope.resolveLocal("." + struct.getName().getImage()) instanceof ComplexTypeSymbol symbol
                 && symbol.getMembers().isEmpty()) {
-            for (FieldDeclaration field : struct.getFields()) {
-                if (!symbol.defineMember(field.name().getImage(), resolveType(field.type()))) {
-                    error(field.name(), "the field `" + field.name().getImage() + "` is declared twice");
-                }
-            }
+            fillStruct(symbol, struct);
         }
 
         if (definition instanceof Enumeration enumeration
                 && currentScope.resolveLocal("." + enumeration.getName().getImage()) instanceof ComplexTypeSymbol symbol
                 && symbol.getVariants().isEmpty()) {
-            for (EnumItem item : enumeration.getItems()) {
-                List<String> names = new ArrayList<>();
-                List<TypePiece> types = new ArrayList<>();
-                for (TypeRef type : item.types()) types.add(resolveType(type));
-                for (FieldDeclaration field : item.fields()) {
-                    if (names.contains(field.name().getImage())) {
-                        error(field.name(), "the field `" + field.name().getImage() + "` is declared twice");
-                    }
-                    names.add(field.name().getImage());
-                    types.add(resolveType(field.type()));
-                }
+            fillEnum(symbol, enumeration);
+        }
 
-                Long value = null;
-                if (item.value() != null) {
-                    checkExpression(item.value(), null);
-                    if (model.getConstant(item.value()) instanceof Long number) {
-                        value = number;
-                    } else {
-                        error(item.value().getAnchor(), "the value of an enum item has to be a whole number that is known while compiling");
-                    }
-                }
+        if (definition instanceof Trait trait
+                && currentScope.resolveLocal("." + trait.getName().getImage()) instanceof TraitSymbol symbol
+                && symbol.getMemberNames().isEmpty()) {
+            fillTrait(symbol, trait);
+        }
+    }
 
-                EnumVariant variant = new EnumVariant(symbol, item.name().getImage(), symbol.getVariants().size(),
-                    item.isPublic(), List.copyOf(names), List.copyOf(types), value);
-                if (!symbol.defineVariant(variant)) {
-                    error(item.name(), "the item `" + item.name().getImage() + "` is declared twice");
-                }
+    private void fillStruct(ComplexTypeSymbol symbol, Struct struct) {
+        for (FieldDeclaration field : struct.getFields()) {
+            if (!symbol.defineMember(field.name().getImage(), resolveType(field.type()))) {
+                error(field.name(), "the field `" + field.name().getImage() + "` is declared twice");
             }
         }
     }
 
-    private CallableTypeSymbol declareFunction(Function function) {
+    private void fillTrait(TraitSymbol symbol, Trait trait) {
+        if (trait.getInheritedName() != null) {
+            Token name = trait.getInheritedName();
+            Symbol parent = resolveName("." + name.getImage(), name);
+            if (parent instanceof ComplexTypeSymbol struct && struct.getKind() == Symbol.Kind.STRUCT) {
+                if (struct.getMembers().isEmpty()) completeLater(struct);
+                for (Token field : trait.getInheritedFields()) {
+                    if (field.getType() == TokenType.STAR) {
+                        struct.getMembers().forEach(symbol::defineMember);
+                    } else if (struct.resolveMember(field.getImage()) == null) {
+                        error(field, "`" + struct.getName() + "` has no field `" + field.getImage() + "`");
+                    } else {
+                        symbol.defineMember(field.getImage(), struct.resolveMember(field.getImage()));
+                    }
+                }
+            } else if (!(parent instanceof InvalidSymbol)) {
+                error(name, "`" + name.getImage() + "` is not a struct, so a trait cannot inherit its fields");
+            }
+        }
+        for (FieldDeclaration field : trait.getFields()) {
+            if (!symbol.defineMember(field.name().getImage(), resolveType(field.type()))) {
+                error(field.name(), "the field `" + field.name().getImage() + "` is declared twice");
+            }
+        }
+        for (Function function : trait.getFunctions()) {
+            String name = function.getName().getImage();
+            CallableTypeSymbol signature = signatureOf(function, name)
+                .asMember(CallableTypeSymbol.Role.TRAIT_METHOD, symbol, null);
+            if (symbol.getMembers().containsKey(name) || !symbol.defineFunction(signature)) {
+                error(function.getName(), "`" + name + "` is declared twice");
+            }
+        }
+    }
+
+    /** Fill in a struct that is declared further down in the same file, or in another one. */
+    private void completeLater(ComplexTypeSymbol struct) {
+        for (CompilationUnit other : units) {
+            if (other.getGlobalScope().resolveLocal("." + struct.getName()) != struct) continue;
+            inUnit(other, other.getGlobalScope(), () -> {
+                for (Stmt definition : other.getProgram().getDefinitions()) {
+                    if (definition instanceof Struct found && found.getName().getImage().equals(struct.getName())) completeType(found);
+                }
+            });
+        }
+    }
+
+    private void inUnit(CompilationUnit other, LexicalScopeChain scope, Runnable work) {
+        CompilationUnit outerUnit = unit;
+        LexicalScopeChain outerScope = currentScope;
+        unit = other;
+        currentScope = scope;
+        try {
+            work.run();
+        } finally {
+            unit = outerUnit;
+            currentScope = outerScope;
+        }
+    }
+
+    private void fillEnum(ComplexTypeSymbol symbol, Enumeration enumeration) {
+        for (EnumItem item : enumeration.getItems()) {
+            List<String> names = new ArrayList<>();
+            List<TypePiece> types = new ArrayList<>();
+            for (TypeRef type : item.types()) types.add(resolveType(type));
+            for (FieldDeclaration field : item.fields()) {
+                if (names.contains(field.name().getImage())) {
+                    error(field.name(), "the field `" + field.name().getImage() + "` is declared twice");
+                }
+                names.add(field.name().getImage());
+                types.add(resolveType(field.type()));
+            }
+
+            Long value = null;
+            if (item.value() != null) {
+                checkExpression(item.value(), null);
+                if (model.getConstant(item.value()) instanceof Long number) {
+                    value = number;
+                } else {
+                    error(item.value().getAnchor(), "the value of an enum item has to be a whole number that is known while compiling");
+                }
+            }
+
+            EnumVariant variant = new EnumVariant(symbol, item.name().getImage(), symbol.getVariants().size(),
+                item.isPublic(), List.copyOf(names), List.copyOf(types), value);
+            if (!symbol.defineVariant(variant)) {
+                error(item.name(), "the item `" + item.name().getImage() + "` is declared twice");
+            }
+        }
+    }
+
+    private Symbol declareFunction(Function function) {
+        String name = function.getName().getImage();
+        Symbol symbol = function.getTypeParameters().isEmpty() ? signatureOf(function, name)
+            : new GenericSymbol(name, function, function.getTypeParameters(), unit, currentScope);
+        define(name, symbol, function.getName());
+        return symbol;
+    }
+
+    private CallableTypeSymbol signatureOf(Function function, String name) {
         List<TypePiece> parameters = new ArrayList<>();
         for (Parameter parameter : function.getParameters()) {
             if (parameter.type() == null && mode.isProduction()) {
@@ -250,14 +355,10 @@ public final class TypeChecker {
             }
             parameters.add(parameter.type() == null ? TypePiece.ANY : resolveType(parameter.type()));
         }
-
-        CallableTypeSymbol symbol = new CallableTypeSymbol(
-            function.getName().getImage(), parameters,
-            resolveReturnType(function.getReturnSignature(), function.getBody(), function.getName()),
+        return new CallableTypeSymbol(
+            name, parameters, resolveReturnType(function.getReturnSignature(), function.getBody(), function.getName()),
             function.getReturnSignature().ejects(), function, unit.getFileName(), null
         );
-        define(function.getName().getImage(), symbol, function.getName());
-        return symbol;
     }
 
     private TypePiece resolveReturnType(ReturnSignature signature, Block body, Token name) {
@@ -265,7 +366,7 @@ public final class TypeChecker {
         if (signature.type() != null) return resolveType(signature.type());
 
         /* @HINT: Without a type, a function that returns something returns `.any` */
-        if (!returnsValue(body)) return TypePiece.VOID;
+        if (body == null || !returnsValue(body)) return TypePiece.VOID;
         if (mode.isProduction()) {
             error(name, "`" + name.getImage() + "` returns a value but has no return type",
                 "`--build-mode=prod` needs a return type here");
@@ -297,7 +398,8 @@ public final class TypeChecker {
             if (item.getType() == TokenType.STAR) continue;
             String name = item.getImage();
             if (unit.getGlobalScope().resolveLocal(name) == null
-                    && !(unit.getGlobalScope().resolveLocal("." + name) instanceof ComplexTypeSymbol)) {
+                    && !(unit.getGlobalScope().resolveLocal("." + name) instanceof ComplexTypeSymbol)
+                    && !(unit.getGlobalScope().resolveLocal("." + name) instanceof GenericSymbol)) {
                 error(item, "cannot export `" + name + "` because this file does not define it");
             }
         }
@@ -364,6 +466,15 @@ public final class TypeChecker {
             return element.isUnknown() ? element : TypePiece.array(element, -1);
         }
 
+        String parameterName = name.getType() == TokenType.IDENTIFIER ? name.getImage() : name.getImage().replaceFirst("^\\.", "");
+        if (currentScope.resolve("<" + parameterName + ">") instanceof TypeParameterSymbol parameter) return parameter.getType();
+
+        if (name.getType() == TokenType.TYPE_CUSTOM && resolveName(name.getImage(), name) instanceof GenericSymbol generic) {
+            List<TypePiece> arguments = new ArrayList<>();
+            for (TypeRef argument : annotation.arguments()) arguments.add(resolveType(argument));
+            return copyType(generic, arguments, name);
+        }
+
         if (!annotation.arguments().isEmpty()) {
             error(name, "`" + name.getImage() + "` does not take a type between `<` and `>`");
             return TypePiece.UNKNOWN;
@@ -404,6 +515,11 @@ public final class TypeChecker {
             }
             default -> {
                 Symbol symbol = resolveName(name.getImage(), name);
+                if (symbol instanceof ImplementationSymbol implementation && implementation.isAbstract()) {
+                    error(name, "`" + name.getImage() + "` is abstract, so no value has this type",
+                        "use one of its traits as the type");
+                    yield TypePiece.UNKNOWN;
+                }
                 if (symbol instanceof ComplexTypeSymbol) yield symbol.getType();
                 if (symbol == null) {
                     String help = switch (name.getImage()) {
@@ -429,7 +545,7 @@ public final class TypeChecker {
             error(function.getName(), "`" + function.getName().getImage() + "` has no `guard` block",
                 "`--build-mode=prod` needs invariants in every function");
         }
-        model.addFunction(new SemanticModel.FunctionBody(symbol, function, null, unit));
+        if (registerFunctions) model.addFunction(new SemanticModel.FunctionBody(symbol, function, null, unit, model));
         checkBody(symbol, function.getParameters(), function.getBody());
     }
 
@@ -459,7 +575,7 @@ public final class TypeChecker {
         CallableTypeSymbol symbol = new CallableTypeSymbol(
             "begin", List.of(), result, main.getReturnSignature().ejects(), null, unit.getFileName(), null
         );
-        model.addFunction(new SemanticModel.FunctionBody(symbol, null, main, unit));
+        model.addFunction(new SemanticModel.FunctionBody(symbol, null, main, unit, model));
         checkBody(symbol, List.of(), main.getBody());
     }
 
@@ -531,7 +647,7 @@ public final class TypeChecker {
                 checkCondition(loop.getCondition());
                 checkLoopBody(loop.getBody());
             }
-            case DoWhile loop -> {
+            case Dowhile loop -> {
                 checkLoopBody(loop.getBody());
                 checkCondition(loop.getCondition());
             }
@@ -546,9 +662,9 @@ public final class TypeChecker {
             case ForIn loop -> checkForIn(loop);
             case Switch branches -> checkSwitch(branches);
             case Function function -> {
-                CallableTypeSymbol symbol = declareFunction(function);
-                checkFunction(function, symbol);
+                if (declareFunction(function) instanceof CallableTypeSymbol symbol) checkFunction(function, symbol);
             }
+            case FieldDefinition field -> checkFieldDefinition(field);
             case Struct struct -> {
                 declareType(struct);
                 completeType(struct);
@@ -557,7 +673,10 @@ public final class TypeChecker {
                 declareType(enumeration);
                 completeType(enumeration);
             }
-            case Trait trait -> declareType(trait);
+            case Trait trait -> {
+                declareType(trait);
+                completeType(trait);
+            }
             case Return result -> checkReturn(result);
             case Break stop -> {
                 if (loopDepth == 0 && switchDepth == 0) {
@@ -636,7 +755,8 @@ public final class TypeChecker {
                 "handle the error in a `use` block that does not eject");
         } else if (!currentFunction.canEject()) {
             error(at, "`" + currentFunction.getName() + "` ejects an error but its signature does not say so",
-                "add `->> .Err` after its return type, or handle the error in a `use` block");
+                currentFunction.getRole() == CallableTypeSymbol.Role.ENTRY ? "handle the error in a `use` block"
+                    : "add `->> .Err` after its return type, or handle the error in a `use` block");
         }
     }
 
@@ -708,6 +828,13 @@ public final class TypeChecker {
         if (variant == null) return checkExpression(value, declared);
 
         if (value instanceof StructLiteral literal && literal.getTypeName() == null) {
+            /* @HINT: When the item holds one struct, the literal can also be the value of that struct */
+            TypePiece only = variant.types().size() == 1 && variant.fieldNames().isEmpty() ? variant.types().get(0) : null;
+            if (only != null && only.is(Kind.STRUCT) && literal.getFields().stream().allMatch(field -> field.name() != null)) {
+                checkExpression(literal, only);
+                model.setWrapper(literal, variant);
+                return variant.owner().getType();
+            }
             return checkPayload(literal, literal.getFields(), literal.getBracket(), variant);
         }
         TypePiece type = checkExpression(value, declared);
@@ -856,8 +983,24 @@ public final class TypeChecker {
 
         if (target.isSameApartFromNull(source)) {
             if (!source.canBeNull() || target.canBeNull()) return true;
-            error(at, where + " is `" + target + "`, but this value can be null",
-                "compare it with `null` first, or write the type as `&" + target + "`");
+            String message = where + " is `" + target + "`, but this value can be null";
+            String advice = "compare it with `null` first, or write the type as `&" + target + "`";
+            if (value instanceof Variable variable && model.getVariable(variable) != null && !model.getVariable(variable).isGlobal()) {
+                model.setNullCheck(value, new SemanticModel.NullCheck(message, advice));
+                return true;
+            }
+            error(at, message, value instanceof FieldAccess || value instanceof Index
+                ? "copy it into a variable and compare that with `null` first, or write the type as `&" + target + "`" : advice);
+            return false;
+        }
+
+        if (target.getDeclaration() instanceof TraitSymbol trait && source.getDeclaration() instanceof ImplementationSymbol from
+                && target.is(Kind.STRUCT)) {
+            String missing = from.findMissing(trait);
+            if (missing == null) return requireAssignable(value, source.canBeNull() ? target.asNullable() : target, target, where);
+            error(at, where + " is `" + target + "`, but this value is `" + source + "`", missing.isEmpty()
+                ? "`" + from.getName() + "` does not implement the trait"
+                : "`" + from.getName() + "` does not pass on `" + missing + "`; add it to its `inherits { ... };`");
             return false;
         }
 
@@ -940,7 +1083,16 @@ public final class TypeChecker {
      * only helps to understand literals; the caller still checks the result.
      */
     private TypePiece checkExpression(Expr expression, TypePiece expected) {
-        TypePiece type = switch (expression) {
+        TypePiece outerExpected = expectedType;
+        expectedType = expected;
+        TypePiece type = checkExpressionKind(expression, expected);
+        expectedType = outerExpected;
+        model.setType(expression, type);
+        return type;
+    }
+
+    private TypePiece checkExpressionKind(Expr expression, TypePiece expected) {
+        return switch (expression) {
             case Literal literal -> checkLiteral(literal);
             case FormattedString text -> {
                 for (Expr part : text.getParts()) {
@@ -975,8 +1127,6 @@ public final class TypeChecker {
             case Match match -> checkMatch(match, expected);
             default -> throw new IllegalStateException("Unexpected expression: " + expression.getClass().getSimpleName());
         };
-        model.setType(expression, type);
-        return type;
     }
 
     private TypePiece checkLiteral(Literal literal) {
@@ -1012,7 +1162,7 @@ public final class TypeChecker {
         }
 
         if (symbol instanceof InvalidSymbol) return TypePiece.UNKNOWN;
-        if (symbol instanceof CallableTypeSymbol) {
+        if (symbol instanceof CallableTypeSymbol || symbol instanceof GenericSymbol) {
             error(name, "`" + name.getImage() + "` is a function; call it with `call: " + name.getImage() + "(...)`");
             return TypePiece.UNKNOWN;
         }
@@ -1033,13 +1183,20 @@ public final class TypeChecker {
         Token name = variable.getIdentifier();
         if (currentScope.resolve(name.getImage()) != null) return null;
 
-        return resolveName("." + name.getImage(), name) instanceof ComplexTypeSymbol symbol && symbol.getKind() == kind
-            ? symbol : null;
+        Symbol found = resolveName("." + name.getImage(), name);
+        if (found instanceof GenericSymbol generic) {
+            boolean isEnum = generic.getDefinition() instanceof Enumeration;
+            if (isEnum != (kind == Symbol.Kind.ENUM)) return null;
+            TypePiece type = copyForValue(generic, name);
+            return type.isUnknown() ? null : type.getDeclaration();
+        }
+        return found instanceof ComplexTypeSymbol symbol && symbol.getKind() == kind ? symbol : null;
     }
 
     private EnumVariant namedVariant(Expr expression) {
         if (!(expression instanceof FieldAccess access)) return null;
         ComplexTypeSymbol owner = namedType(access.getTarget(), Symbol.Kind.ENUM);
+        if (owner == null && isGenericName(access.getTarget())) return null;
         return owner == null ? null : resolveVariant(owner.getType(), access.getField());
     }
 
@@ -1087,6 +1244,10 @@ public final class TypeChecker {
         TypePiece type = null;
         String help = null;
 
+        if (target.getDeclaration() instanceof TraitSymbol || target.getDeclaration() instanceof ImplementationSymbol) {
+            return checkMemberAccess(access, target);
+        }
+
         switch (target.getKind()) {
             case STRUCT -> {
                 type = target.getDeclaration().resolveMember(field.getImage());
@@ -1127,7 +1288,10 @@ public final class TypeChecker {
 
     private TypePiece checkIndex(Index index) {
         /* @HINT: `Item:NAME[value]` looks like an array position but gives an enum item its value */
+        given = index.getTarget() instanceof FieldAccess item
+            ? new Given(item.getField().getImage(), List.of(new FieldInit(null, index.getPosition()))) : null;
         EnumVariant variant = namedVariant(index.getTarget());
+        given = null;
         if (variant != null) {
             return checkPayload(index, List.of(new FieldInit(null, index.getPosition())), index.getBracket(), variant);
         }
@@ -1424,8 +1588,12 @@ public final class TypeChecker {
         Token name = call.getIdentifier();
         CallableTypeSymbol symbol;
 
+        if (isSuper(call.getCallee())) return checkSuperCall(call);
         if (call.getCallee() == null) {
             Symbol found = resolveName(name.getImage(), name);
+            if (found instanceof GenericSymbol generic && generic.getDefinition() instanceof Function) {
+                return checkGenericCall(call, generic);
+            }
             if (found instanceof CallableTypeSymbol function) {
                 symbol = function;
             } else if (found != null) {
@@ -1441,6 +1609,12 @@ public final class TypeChecker {
 
             if ("Error".equals(prefix)) {
                 symbol = resolveRuntime("Error::" + name.getImage(), name, null);
+            } else if (prefix != null && resolveName("." + prefix, name) instanceof ImplementationSymbol implementation) {
+                return checkCreation(call, implementation);
+            } else if (prefix != null && findAlias(prefix) != null
+                    && findAlias(prefix).unit() != null && findAlias(prefix).unit().exports(name.getImage())
+                    && findAlias(prefix).unit().getGlobalScope().resolveLocal(name.getImage()) instanceof GenericSymbol generic) {
+                return checkGenericCall(call, generic);
             } else if (prefix != null && findAlias(prefix) != null) {
                 symbol = resolveInModule(findAlias(prefix), name, prefix);
             } else if (prefix != null && resolveName("." + prefix, name) instanceof InvalidSymbol) {
@@ -1462,6 +1636,9 @@ public final class TypeChecker {
     private TypePiece checkArguments(Call call, CallableTypeSymbol symbol) {
         List<Expr> arguments = call.getArguments();
         model.setCall(call, symbol);
+        if (!call.getTypeArguments().isEmpty() && symbol.getDefinition() != null && symbol.getDefinition().getTypeParameters().isEmpty()) {
+            error(call.getIdentifier(), "`" + symbol.getName() + "` is not generic, so it takes no types between `<` and `>`");
+        }
 
         if (arguments.size() != symbol.getArity()) {
             error(call.getIdentifier(), "`" + symbol.getName() + "` takes " + symbol.getArity() + " argument"
@@ -1529,6 +1706,9 @@ public final class TypeChecker {
         TypePiece target = checkExpression(call.getCallee(), null);
 
         if (target.isUnknown()) return checkArgumentsOnly(call);
+        if (target.getDeclaration() instanceof TraitSymbol || target.getDeclaration() instanceof ImplementationSymbol) {
+            return checkMemberCall(call, target);
+        }
         if (target.is(Kind.ARRAY)) return checkArrayCall(call, target);
         if (target.is(Kind.STRING) || target.is(Kind.ERROR)) {
             String fullName = (target.is(Kind.STRING) ? "str::" : "Err::") + name.getImage();
@@ -1664,14 +1844,16 @@ public final class TypeChecker {
             }
             type = expected.getDeclaration().getType();
         } else {
+            given = new Given(literal.getTypeName() instanceof FieldAccess item ? item.getField().getImage() : null, literal.getFields());
             EnumVariant variant = namedVariant(literal.getTypeName());
             if (variant != null) return checkPayload(literal, literal.getFields(), literal.getBracket(), variant);
 
             ComplexTypeSymbol struct = namedType(literal.getTypeName(), Symbol.Kind.STRUCT);
+            given = null;
             if (struct == null) {
                 boolean reported = literal.getTypeName() instanceof Variable variable
                     && resolveName("." + variable.getIdentifier().getImage(), variable.getIdentifier()) instanceof InvalidSymbol;
-                if (!reported && !(literal.getTypeName() instanceof FieldAccess access
+                if (!reported && !isGenericName(literal.getTypeName()) && !(literal.getTypeName() instanceof FieldAccess access
                         && namedType(access.getTarget(), Symbol.Kind.ENUM) != null)) {
                     error(literal.getTypeName().getAnchor(), "`" + literal.getTypeName().getAnchor().getImage() + "` is not a struct");
                 }
@@ -1847,5 +2029,656 @@ public final class TypeChecker {
             error(arm.token(), "`" + type + "` can never match a value of type `" + subject + "`");
         }
         return null;
+    }
+
+    /* =========================
+       GENERICS
+       ========================= */
+
+    /** Whether a name belongs to a generic type whose type parameters could not be worked out. */
+    private boolean isGenericName(Expr expression) {
+        return expression instanceof Variable variable && currentScope.resolve(variable.getIdentifier().getImage()) == null
+            && resolveName("." + variable.getIdentifier().getImage(), variable.getIdentifier()) instanceof GenericSymbol;
+    }
+
+    /**
+     * The copy of a generic type for a set of types. Missing ones take their default.
+     */
+    private TypePiece copyType(GenericSymbol generic, List<TypePiece> arguments, Token at) {
+        List<TypePiece> types = completeArguments(generic, arguments, at);
+        if (types == null) return TypePiece.UNKNOWN;
+        if (generic.getCopies().get(types) instanceof ComplexTypeSymbol copy) return copy.getType();
+
+        if (copyDepth >= MAX_COPY_DEPTH) {
+            error(at, "`" + generic.getName() + "` needs an endless number of copies of itself",
+                "a generic type cannot contain itself with a larger type");
+            return TypePiece.UNKNOWN;
+        }
+        boolean isEnum = generic.getDefinition() instanceof Enumeration;
+        ComplexTypeSymbol copy = new ComplexTypeSymbol(
+            nameOfCopy(generic, types), isEnum ? Symbol.Kind.ENUM : Symbol.Kind.STRUCT, generic.getUnit().getFileName()
+        );
+        copy.setOrigin(generic, types);
+        generic.getCopies().put(types, copy);
+
+        copyDepth++;
+        SemanticModel outer = model;
+        model = new SemanticModel(mainModel);
+        inUnit(generic.getUnit(), scopeOfCopy(generic, types), () -> {
+            if (isEnum) fillEnum(copy, (Enumeration) generic.getDefinition()); else fillStruct(copy, (Struct) generic.getDefinition());
+        });
+        model = outer;
+        copyDepth--;
+        return copy.getType();
+    }
+
+    private List<TypePiece> completeArguments(GenericSymbol generic, List<TypePiece> arguments, Token at) {
+        List<TypeParameter> parameters = generic.getParameters();
+        if (arguments.size() > parameters.size()) {
+            error(at, "`" + generic.getName() + "` takes " + parameters.size() + " type" + (parameters.size() == 1 ? "" : "s")
+                + " between `<` and `>`, but this has " + arguments.size());
+            return null;
+        }
+        List<TypePiece> types = new ArrayList<>(arguments);
+        for (int index = 0; index < parameters.size(); index++) {
+            if (index >= types.size()) types.add(null);
+            if (types.get(index) == null) {
+                TypeRef fallback = parameters.get(index).defaultType();
+                if (fallback == null) {
+                    error(at, "the type `" + parameters.get(index).name().getImage() + "` of `" + generic.getName() + "` cannot be told from here",
+                        "write it between `<` and `>`" + (generic.getDefinition() instanceof Function ? "" : ", in the type of the variable"));
+                    return null;
+                }
+                List<TypePiece> known = List.copyOf(types.subList(0, index));
+                TypePiece[] result = new TypePiece[1];
+                inUnit(generic.getUnit(), scopeOfCopy(generic, known), () -> result[0] = resolveType(fallback));
+                types.set(index, result[0]);
+            }
+            TypePiece type = types.get(index);
+            if (type.isUnknown()) return null;
+            if (type.is(Kind.VOID) || type.is(Kind.NIL)) {
+                error(at, "`" + type + "` cannot stand for a type parameter");
+                return null;
+            }
+        }
+        return types;
+    }
+
+    private LexicalScopeChain scopeOfCopy(GenericSymbol generic, List<TypePiece> types) {
+        LexicalScopeChain scope = new LexicalScopeChain(generic.getScope());
+        for (int index = 0; index < types.size(); index++) {
+            String name = generic.getParameters().get(index).name().getImage();
+            scope.define("<" + name + ">", new TypeParameterSymbol(name, types.get(index)));
+        }
+        return scope;
+    }
+
+    private String nameOfCopy(GenericSymbol generic, List<TypePiece> types) {
+        String title = generic.getName() + "<" + String.join(", ", types.stream().map(TypePiece::toString).toList()) + ">";
+        return title.length() <= LONGEST_TITLE ? title : title.substring(0, LONGEST_TITLE - 3) + "...";
+    }
+
+    // @INFO: The values that a generic struct or enum item is being made from, to work its types out
+    private record Given(String item, List<FieldInit> fields) {}
+
+    private Given given = null;
+
+    /**
+     * The copy of a generic type that a literal makes a value of: the one that
+     * the surrounding code expects, or else the one that fits the values.
+     */
+    private TypePiece copyForValue(GenericSymbol generic, Token at) {
+        if (expectedType != null && expectedType.getDeclaration() != null && expectedType.getDeclaration().getOrigin() == generic) {
+            return expectedType.getDeclaration().getType();
+        }
+        TypePiece[] found = new TypePiece[generic.getParameters().size()];
+        if (given != null) {
+            List<TypeRef> written = new ArrayList<>();
+            List<String> names = new ArrayList<>();
+            if (generic.getDefinition() instanceof Struct struct) {
+                for (FieldDeclaration field : struct.getFields()) { names.add(field.name().getImage()); written.add(field.type()); }
+            } else {
+                for (EnumItem item : ((Enumeration) generic.getDefinition()).getItems()) {
+                    if (!item.name().getImage().equals(given.item())) continue;
+                    written.addAll(item.types());
+                    for (FieldDeclaration field : item.fields()) { names.add(field.name().getImage()); written.add(field.type()); }
+                }
+            }
+            List<FieldInit> fields = given.fields();
+            given = null;
+            for (int index = 0; index < fields.size(); index++) {
+                Token name = fields.get(index).name();
+                int position = name == null ? index : names.indexOf(name.getImage());
+                if (position < 0 || position >= written.size()) continue;
+                match(generic, written.get(position), checkExpression(fields.get(index).value(), null), found);
+            }
+        }
+        return copyType(generic, java.util.Arrays.asList(found), at);
+    }
+
+    /** Compare a type with type parameters to an actual type, and note what the parameters stand for. */
+    private void match(GenericSymbol generic, TypeRef written, TypePiece actual, TypePiece[] found) {
+        if (actual.isUnknown() || actual.is(Kind.NIL) || actual.is(Kind.VOID)) return;
+
+        if (!written.dimensions().isEmpty()) {
+            if (!actual.is(Kind.ARRAY)) return;
+            List<Long> rest = written.dimensions().subList(0, written.dimensions().size() - 1);
+            match(generic, new TypeRef(written.name(), written.arguments(), rest, false), actual.getElementType(), found);
+            return;
+        }
+        if (written.name().getType() == TokenType.TYPE_ARR && written.arguments().size() == 1) {
+            if (actual.is(Kind.ARRAY)) match(generic, written.arguments().get(0), actual.getElementType(), found);
+            return;
+        }
+        if (written.arguments().isEmpty()) {
+            for (int index = 0; index < found.length; index++) {
+                if (!generic.getParameters().get(index).name().getImage().equals(written.name().getImage())) continue;
+                TypePiece type = written.reference() ? withoutNull(actual) : actual;
+                if (found[index] == null) found[index] = type;
+            }
+            return;
+        }
+        if (actual.getDeclaration() == null || actual.getDeclaration().getOrigin() == null) return;
+        List<TypePiece> arguments = actual.getDeclaration().getTypeArguments();
+        if (!actual.getDeclaration().getOrigin().getName().equals(written.name().getImage().substring(1))) return;
+        for (int index = 0; index < Math.min(arguments.size(), written.arguments().size()); index++) {
+            match(generic, written.arguments().get(index), arguments.get(index), found);
+        }
+    }
+
+    private TypePiece withoutNull(TypePiece type) {
+        if (!type.canBeNull() || type.isDynamic()) return type;
+        return switch (type.getKind()) {
+            case ARRAY -> TypePiece.array(type.getElementType(), type.getMaximumSize());
+            case STRUCT, ENUM -> type.getDeclaration().getType();
+            case STRING -> TypePiece.STRING;
+            case ERROR -> TypePiece.ERROR;
+            default -> type;
+        };
+    }
+
+    private TypePiece checkGenericCall(Call call, GenericSymbol generic) {
+        Function function = (Function) generic.getDefinition();
+        TypePiece[] found = new TypePiece[Math.max(generic.getParameters().size(), call.getTypeArguments().size())];
+        for (int index = 0; index < call.getTypeArguments().size(); index++) {
+            found[index] = resolveType(call.getTypeArguments().get(index));
+        }
+
+        if (java.util.Arrays.asList(found).contains(null)) {
+            /* @HINT: A literal fits several types, so the other arguments have the first say */
+            int count = Math.min(call.getArguments().size(), function.getParameters().size());
+            for (boolean constants : new boolean[] { false, true }) {
+                for (int index = 0; index < count; index++) {
+                    TypeRef written = function.getParameters().get(index).type();
+                    TypePiece actual = checkExpression(call.getArguments().get(index), null);
+                    boolean isConstant = model.getConstant(call.getArguments().get(index)) != null;
+                    if (written != null && isConstant == constants) match(generic, written, actual, found);
+                }
+            }
+        }
+        CallableTypeSymbol symbol = copyFunction(generic, java.util.Arrays.asList(found), call.getIdentifier());
+        return symbol == null ? checkArgumentsOnly(call) : checkArguments(call, symbol);
+    }
+
+    private CallableTypeSymbol copyFunction(GenericSymbol generic, List<TypePiece> arguments, Token at) {
+        List<TypePiece> types = completeArguments(generic, arguments, at);
+        if (types == null) return null;
+        if (generic.getCopies().get(types) instanceof CallableTypeSymbol copy) return copy;
+
+        if (copyDepth >= MAX_CALL_DEPTH) {
+            error(at, "`" + generic.getName() + "` needs an endless number of copies of itself",
+                "every call to it uses a larger type than the one before");
+            return null;
+        }
+        Function function = (Function) generic.getDefinition();
+        String name = nameOfCopy(generic, types);
+        String origin = "this is in `" + name + "`, for the call at " + unit.getFileName() + ":" + at.getLineNumber();
+        LexicalScopeChain scope = scopeOfCopy(generic, types);
+        CallableTypeSymbol[] result = new CallableTypeSymbol[1];
+        SemanticModel own = new SemanticModel(mainModel);
+        SemanticModel outer = model;
+        String outerOrigin = copyOrigin;
+        model = own;
+        copyOrigin = origin;
+        inUnit(generic.getUnit(), scope, () -> result[0] = signatureOf(function, name));
+        model = outer;
+        copyOrigin = outerOrigin;
+
+        CallableTypeSymbol symbol = result[0];
+        if (generic.getReceiver() != null) {
+            symbol.asMember(CallableTypeSymbol.Role.METHOD, generic.getReceiver(), generic.getOwner());
+        }
+        generic.getCopies().put(types, symbol);
+
+        int depth = copyDepth + 1;
+        boolean register = generic.getReceiver() == null || !generic.getReceiver().isAbstract();
+        pendingCopies.add(() -> {
+            copyDepth = depth;
+            copyOrigin = origin;
+            model = own;
+            registerFunctions = register;
+            inUnit(generic.getUnit(), scope, () -> {
+                if (generic.getReceiver() == null) {
+                    checkFunction(function, symbol);
+                } else {
+                    checkMethod(generic.getReceiver(), generic.getOwner(), function, symbol, own);
+                }
+            });
+            registerFunctions = true;
+            model = mainModel;
+            copyOrigin = null;
+            copyDepth = 0;
+        });
+        return symbol;
+    }
+
+    /* =========================
+       IMPLEMENTATIONS
+       ========================= */
+
+    private List<ImplementationSymbol> declareImplementations() {
+        List<ImplementationSymbol> all = new ArrayList<>();
+        for (CompilationUnit next : units) {
+            enter(next);
+            for (Stmt definition : unit.getProgram().getDefinitions()) {
+                if (definition instanceof Implementation implementation
+                        && currentScope.resolveLocal("." + implementation.getName().getImage()) instanceof ImplementationSymbol symbol
+                        && symbol.getDefinition() == implementation) {
+                    all.add(symbol);
+                    resolveParents(symbol);
+                    collectMethods(symbol);
+                }
+            }
+        }
+        /* @HINT: A loop in the inheritance would make every later step endless */
+        for (ImplementationSymbol symbol : all) {
+            if (inheritsFrom(symbol, symbol, new HashSet<>())) {
+                diagnostics.error(symbol.getFileName(), symbol.getDefinition().getName(), "`" + symbol.getName() + "` inherits from itself");
+                symbol.getParents().clear();
+            }
+        }
+        return all;
+    }
+
+    private boolean inheritsFrom(ImplementationSymbol from, ImplementationSymbol target, Set<ImplementationSymbol> seen) {
+        for (ImplementationSymbol parent : from.getParents()) {
+            if (parent == target || (seen.add(parent) && inheritsFrom(parent, target, seen))) return true;
+        }
+        return false;
+    }
+
+    private void resolveParents(ImplementationSymbol symbol) {
+        for (Token name : symbol.getDefinition().getParentNames()) {
+            Symbol parent = resolveName("." + name.getImage(), name);
+            if (parent instanceof TraitSymbol trait) {
+                if (symbol.getTraits().contains(trait)) error(name, "the trait `" + name.getImage() + "` is listed twice");
+                else symbol.getTraits().add(trait);
+            } else if (parent instanceof ImplementationSymbol implementation) {
+                if (!implementation.isAbstract()) {
+                    error(name, "`" + name.getImage() + "` is not abstract, so `" + symbol.getName() + "` cannot inherit from it",
+                        "only `impl abstract` can be a parent");
+                } else {
+                    symbol.getParents().add(implementation);
+                }
+            } else if (parent == null) {
+                error(name, "`" + name.getImage() + "` is not defined", name.getImage().equals("Actor")
+                    ? "add `require: \"actors.module\";` at the top" : helpForMissing("." + name.getImage()));
+            } else {
+                error(name, "`" + name.getImage() + "` is neither a trait nor an abstract implementation");
+            }
+        }
+    }
+
+    private void collectMethods(ImplementationSymbol symbol) {
+        for (ImplementationItem item : symbol.getDefinition().getItems()) {
+            Function function = item.function();
+            String name = function.getName().getImage();
+            boolean isMethod = item.visibility() != null || !(name.equals("init") || name.equals("entry"));
+            if (!isMethod) {
+                if ((name.equals("init") ? symbol.getInit() : symbol.getEntry()) != null) {
+                    error(function.getName(), "`" + symbol.getName() + "` has more than one `" + name + "`");
+                } else if (name.equals("init")) {
+                    symbol.setInit(function);
+                } else {
+                    symbol.setEntry(function);
+                }
+                continue;
+            }
+            boolean isPublic = item.visibility() == null || item.visibility().getImage().equals("publ");
+            if (symbol.getMethods().putIfAbsent(name, new ImplementationSymbol.Method(function.getName(), function, isPublic)) != null) {
+                error(function.getName(), "the function `" + name + "` is defined twice");
+            }
+        }
+    }
+
+    private void completeImplementations(List<ImplementationSymbol> all) {
+        for (ImplementationSymbol symbol : all) {
+            for (ImplementationSymbol part : symbol.getTree()) {
+                inUnit(part.getUnit(), part.getUnit().getGlobalScope(), () -> compileSignatures(symbol, part));
+            }
+        }
+        for (ImplementationSymbol symbol : all) discoverFields(symbol);
+        for (ImplementationSymbol symbol : all) {
+            new InheritanceRules(diagnostics).check(symbol);
+            if (!symbol.isAbstract()) mainModel.addImplementation(symbol);
+        }
+    }
+
+    /** Give `self` type its own copy of every function that it has or inherits. */
+    private void compileSignatures(ImplementationSymbol self, ImplementationSymbol part) {
+        for (ImplementationSymbol.Method method : part.getMethods().values()) {
+            Function function = method.function();
+            String name = function.getName().getImage();
+            Symbol symbol = function.getTypeParameters().isEmpty()
+                ? signatureOf(function, name).asMember(CallableTypeSymbol.Role.METHOD, self, part)
+                : new GenericSymbol(name, function, function.getTypeParameters(), unit, currentScope).asMember(self, part);
+            self.getCompiled().put(new Slot(part, name), symbol);
+        }
+        if (part.getInit() != null) {
+            CallableTypeSymbol init = signatureOf(part.getInit(), "init").asMember(CallableTypeSymbol.Role.INIT, self, part);
+            if (!init.getReturnType().is(Kind.VOID)) error(part.getInit().getName(), "`init` cannot return a value");
+            self.getCompiled().put(new Slot(part, "init()"), init);
+        }
+        if (part.getEntry() != null) {
+            self.getCompiled().put(new Slot(part, "entry()"),
+                signatureOf(part.getEntry(), "entry").asMember(CallableTypeSymbol.Role.ENTRY, self, part));
+        }
+    }
+
+    /**
+     * Find the fields that `init` sets, and their types. A type can depend on
+     * other statements in `init`, so check it once without reporting anything.
+     */
+    private void discoverFields(ImplementationSymbol symbol) {
+        if (!discovered.add(symbol)) return;
+        for (ImplementationSymbol parent : symbol.getParents()) discoverFields(parent);
+        if (symbol.getInit() == null) return;
+
+        DiagnosticBag outerBag = diagnostics;
+        ImplementationSymbol outerDiscovering = discovering;
+        boolean outerRegister = registerFunctions;
+        int pending = pendingCopies.size();
+        diagnostics = new DiagnosticBag();
+        discovering = symbol;
+        registerFunctions = false;
+        checkMethod(symbol, symbol, symbol.getInit(), initOf(symbol, symbol), new SemanticModel(mainModel));
+        diagnostics = outerBag;
+        discovering = outerDiscovering;
+        registerFunctions = outerRegister;
+        if (pendingCopies.size() > pending) forgetCopies(pending);
+    }
+
+    /** @HINT: Copies that were only made while looking for fields have to be made again, with their errors. */
+    private void forgetCopies(int keep) {
+        while (pendingCopies.size() > keep) pendingCopies.removeLast();
+        for (CompilationUnit next : units) {
+            for (Symbol symbol : next.getGlobalScope().getSymbols().values()) {
+                if (symbol instanceof GenericSymbol generic && generic.getDefinition() instanceof Function) generic.getCopies().clear();
+                if (!(symbol instanceof ImplementationSymbol implementation)) continue;
+                for (Symbol member : implementation.getCompiled().values()) {
+                    if (member instanceof GenericSymbol generic) generic.getCopies().clear();
+                }
+            }
+        }
+    }
+
+    private CallableTypeSymbol initOf(ImplementationSymbol self, ImplementationSymbol part) {
+        return (CallableTypeSymbol) self.getCompiled().get(new Slot(part, "init()"));
+    }
+
+    private void checkImplementation(ImplementationSymbol self) {
+        boolean outer = registerFunctions;
+        registerFunctions = !self.isAbstract();
+        for (ImplementationSymbol part : self.getTree()) {
+            for (ImplementationSymbol.Method method : part.getMethods().values()) {
+                Function function = method.function();
+                if (self.getCompiled().get(new Slot(part, function.getName().getImage())) instanceof CallableTypeSymbol symbol) {
+                    checkMethod(self, part, function, symbol, new SemanticModel(mainModel));
+                }
+            }
+            if (part.getInit() != null) checkMethod(self, part, part.getInit(), initOf(self, part), new SemanticModel(mainModel));
+            if (part.getEntry() != null) {
+                checkMethod(self, part, part.getEntry(),
+                    (CallableTypeSymbol) self.getCompiled().get(new Slot(part, "entry()")), new SemanticModel(mainModel));
+            }
+        }
+        registerFunctions = outer;
+    }
+
+    /** Check a function of an implementation, with `self` in scope. */
+    private void checkMethod(
+        ImplementationSymbol self, ImplementationSymbol part, Function function, CallableTypeSymbol symbol, SemanticModel own
+    ) {
+        ImplementationSymbol outerReceiver = receiver, outerView = view;
+        SemanticModel outerModel = model;
+        receiver = self;
+        view = part;
+        model = own;
+        LexicalScopeChain scope = unit == part.getUnit() && currentScope != part.getUnit().getGlobalScope()
+            && copyOrigin != null ? currentScope : part.getUnit().getGlobalScope();
+
+        inUnit(part.getUnit(), new LexicalScopeChain(scope), () -> {
+            Token at = function.getName();
+            BasicTypeSymbol variable = new BasicTypeSymbol(
+                new Token(TokenType.IDENTIFIER, "self", at.getLineNumber(), at.getColumnNumber()), self.getType(), false, true, symbol
+            );
+            variable.markUsed();
+            currentScope.define(variable);
+            model.setDeclaration(function, variable);
+            if (symbol.getRole() == CallableTypeSymbol.Role.METHOD) {
+                checkFunction(function, symbol);
+            } else {
+                if (registerFunctions) model.addFunction(new SemanticModel.FunctionBody(symbol, function, null, unit, model));
+                checkBody(symbol, function.getParameters(), function.getBody());
+            }
+        });
+        receiver = outerReceiver;
+        view = outerView;
+        model = outerModel;
+    }
+
+    /** `priv |> name = value;` inside `init`. */
+    private void checkFieldDefinition(FieldDefinition field) {
+        String name = field.getName().getImage();
+        TypePiece wanted = null;
+        for (TraitSymbol trait : view.getAllTraits()) {
+            if (trait.getMembers().containsKey(name)) wanted = trait.resolveMember(name);
+        }
+        TypePiece written = field.getType() == null ? null : resolveType(field.getType());
+        if (written != null && wanted != null && !written.equals(wanted) && !wanted.isUnknown()) {
+            error(field.getName(), "the trait has `" + name + "` as `" + wanted + "`");
+        }
+        if (wanted == null) wanted = written;
+        ImplementationSymbol.Field known = view.getFields().get(name);
+        if (wanted == null && known != null) wanted = known.type();
+
+        TypePiece actual = checkExpression(field.getValue(), wanted);
+        if (discovering == view && known == null) {
+            boolean isKnown = wanted != null || !(actual.is(Kind.NIL) || actual.is(Kind.VOID));
+            view.getFields().put(name, new ImplementationSymbol.Field(
+                field.getName(), wanted != null ? wanted : isKnown ? actual : TypePiece.UNKNOWN, field.isPublic()
+            ));
+            return;
+        }
+        if (known == null) return;
+        if (known.isPublic() != field.isPublic()) {
+            error(field.getName(), "`" + name + "` is `publ` in one place and `priv` in another");
+        }
+        if (known.type().isUnknown() && !(actual.isUnknown() && field.getType() != null)) {
+            error(field.getName(), "the type of `" + name + "` cannot be told from this value",
+                "add it after the name, as in `priv |> " + name + " .int = ...;`");
+            return;
+        }
+        model.setSlot(field, new Slot(view, name));
+        requireAssignable(field.getValue(), actual, known.type(), "the field `" + name + "`");
+    }
+
+    private boolean isSelf(Expr expression) {
+        return expression instanceof Variable variable && variable.getIdentifier().getImage().equals("self")
+            && receiver != null && variable.getIdentifier().getType() == TokenType.IDENTIFIER;
+    }
+
+    /** `value:name` where the value belongs to a trait or an implementation. */
+    private TypePiece checkMemberAccess(FieldAccess access, TypePiece target) {
+        Token name = access.getField();
+        String field = name.getImage();
+
+        if (target.getDeclaration() instanceof TraitSymbol trait) {
+            TypePiece type = trait.resolveMember(field);
+            if (type == null) {
+                error(name, "`" + target + "` has no field `" + field + "`", trait.getFunctions().containsKey(field)
+                    ? "it is a function; call it with `call: value::" + field + "(...)`" : null);
+                return TypePiece.UNKNOWN;
+            }
+            if (mainModel.getImplementations().stream().anyMatch(one -> one.isActor() && one.findMissing(trait) == null)) {
+                error(name, "an actor can be a `" + target + "`, and the fields of an actor cannot be read from outside",
+                    "add a function to the trait that returns `" + field + "`");
+            }
+            return type;
+        }
+
+        ImplementationSymbol implementation = (ImplementationSymbol) target.getDeclaration();
+        discoverFields(implementation);
+        boolean isInside = implementation == receiver;
+        List<Slot> found = isInside
+            ? implementation.findInside(view, field, ImplementationSymbol::hasField, ImplementationSymbol::hasPublicField)
+            : implementation.findPublic(field, ImplementationSymbol::hasPublicField);
+
+        if (found.isEmpty()) {
+            if (discovering != null) return TypePiece.UNKNOWN;
+            /* @HINT: While an abstract `impl` is checked by itself, only its traits know the rest */
+            if (isInside && implementation.isAbstract()) {
+                for (TraitSymbol trait : implementation.getAllTraits()) {
+                    if (trait.getMembers().containsKey(field)) return trait.resolveMember(field);
+                }
+            }
+            boolean exists = implementation.getTree().stream().anyMatch(part -> ImplementationSymbol.hasField(part, field));
+            boolean isFunction = implementation.getTree().stream().anyMatch(part -> ImplementationSymbol.hasMethod(part, field));
+            error(name, exists ? "the field `" + field + "` of `" + target + "` cannot be used here" : "`" + target + "` has no field `" + field + "`",
+                exists ? "it is private, or its `inherits { ... };` does not list it"
+                    : isFunction ? "it is a function; call it with `call: value::" + field + "(...)`" : "fields are set in `init`, as in `priv |> " + field + " = ...;`");
+            return TypePiece.UNKNOWN;
+        }
+        if (reportAmbiguous(name, found)) return TypePiece.UNKNOWN;
+        if (implementation.isActor() && !isSelf(access.getTarget())) {
+            error(name, "the fields of an actor cannot be read or changed from outside",
+                "add a function to `" + implementation.getName() + "` for it");
+        }
+        model.setSlot(access, found.get(0));
+        return found.get(0).owner().getFields().get(field).type();
+    }
+
+    private boolean reportAmbiguous(Token name, List<Slot> found) {
+        if (found.size() < 2) return false;
+        error(name, "`" + name.getImage() + "` is in both `" + found.get(0).owner().getName() + "` and `"
+            + found.get(1).owner().getName() + "`", "rename it in one of them");
+        return true;
+    }
+
+    /** `call: value::name(...)` where the value belongs to a trait or an implementation. */
+    private TypePiece checkMemberCall(Call call, TypePiece target) {
+        Token name = call.getIdentifier();
+        String function = name.getImage();
+
+        if (target.getDeclaration() instanceof TraitSymbol trait) {
+            CallableTypeSymbol symbol = trait.getFunctions().get(function);
+            if (symbol != null) return checkArguments(call, symbol);
+            error(name, "`" + target + "` has no function `" + function + "`");
+            return checkArgumentsOnly(call);
+        }
+
+        ImplementationSymbol implementation = (ImplementationSymbol) target.getDeclaration();
+        boolean isInside = implementation == receiver;
+        List<Slot> found = isInside
+            ? implementation.findInside(view, function, ImplementationSymbol::hasMethod, ImplementationSymbol::hasPublicMethod)
+            : implementation.findPublic(function, ImplementationSymbol::hasPublicMethod);
+
+        if (found.isEmpty()) {
+            if (isInside && implementation.isAbstract()) {
+                for (TraitSymbol trait : implementation.getAllTraits()) {
+                    if (trait.getFunctions().containsKey(function)) return checkArguments(call, trait.getFunctions().get(function));
+                }
+            }
+            boolean exists = implementation.getTree().stream().anyMatch(part -> ImplementationSymbol.hasMethod(part, function));
+            error(name, exists ? "the function `" + function + "` of `" + target + "` cannot be used here"
+                : "`" + target + "` has no function `" + function + "`",
+                exists ? "it is private, or its `inherits { ... };` does not list it" : null);
+            return checkArgumentsOnly(call);
+        }
+        if (reportAmbiguous(name, found)) return checkArgumentsOnly(call);
+        if (implementation.isActor() && !isSelf(call.getCallee()) && !ImplementationSymbol.hasPublicMethod(found.get(0).owner(), function)) {
+            error(name, "`" + function + "` is private, so it can only be called on `self`");
+        }
+
+        Symbol symbol = implementation.getCompiled().get(found.get(0));
+        if (symbol instanceof GenericSymbol generic) return checkGenericCall(call, generic);
+        return checkArguments(call, (CallableTypeSymbol) symbol);
+    }
+
+    /** `call: Name::new(...)` and `call: Name::spawn(...)`. */
+    private TypePiece checkCreation(Call call, ImplementationSymbol implementation) {
+        Token name = call.getIdentifier();
+        boolean isSpawn = name.getImage().equals("spawn");
+
+        if (!isSpawn && name.getType() != TokenType.NEW) {
+            error(name, "`" + implementation.getName() + "` is a type; only `new`" + (implementation.isActor() ? " and `spawn`" : "")
+                + " can be called on it", "call `" + name.getImage() + "` on a value");
+            return checkArgumentsOnly(call);
+        }
+        if (implementation.isAbstract()) {
+            error(name, "`" + implementation.getName() + "` is abstract, so `" + name.getImage() + "` cannot make a value of it",
+                "inherit from it with `impl Name on " + implementation.getName() + " { ... };`");
+            return checkArgumentsOnly(call);
+        }
+        if (isSpawn && !implementation.isActor()) {
+            error(name, "`" + implementation.getName() + "` is not an actor", "add the trait `Actor` from \"actors.module\" after `on`");
+            return checkArgumentsOnly(call);
+        }
+
+        CallableTypeSymbol init = implementation.getInit() == null ? null : initOf(implementation, implementation);
+        String key = isSpawn ? "spawn()" : "new()";
+        CallableTypeSymbol symbol = (CallableTypeSymbol) implementation.getCompiled().computeIfAbsent(new Slot(implementation, key), slot ->
+            new CallableTypeSymbol(implementation.getName() + "::" + name.getImage(), init == null ? List.of() : init.getParameterTypes(),
+                implementation.getType(), init != null && init.canEject(), null, implementation.getFileName(), null)
+                .asMember(isSpawn ? CallableTypeSymbol.Role.SPAWN : CallableTypeSymbol.Role.CREATE, implementation, implementation));
+        return checkArguments(call, symbol);
+    }
+
+    private boolean isSuper(Expr callee) {
+        Expr first = callee instanceof FieldAccess access ? access.getTarget() : callee;
+        return first instanceof Variable variable && variable.getIdentifier().getType() == TokenType.SUPER;
+    }
+
+    /** `call: super::init(...)`, or `call: super:Parent::init(...)` when more than one parent has one. */
+    private TypePiece checkSuperCall(Call call) {
+        Token name = call.getIdentifier();
+        String what = name.getImage();
+        CallableTypeSymbol.Role role = what.equals("init") ? CallableTypeSymbol.Role.INIT : CallableTypeSymbol.Role.ENTRY;
+
+        if (view == null || currentFunction == null || currentFunction.getRole() != role) {
+            error(name, "`super::" + what + "` can only be called inside `" + what + "`");
+            return checkArgumentsOnly(call);
+        }
+
+        List<ImplementationSymbol> candidates = new ArrayList<>(view.getParents());
+        if (call.getCallee() instanceof FieldAccess access) {
+            String wanted = access.getField().getImage();
+            candidates.removeIf(parent -> !parent.getName().equals(wanted));
+            if (candidates.isEmpty()) {
+                error(access.getField(), "`" + wanted + "` is not a parent of `" + view.getName() + "`");
+                return checkArgumentsOnly(call);
+            }
+        }
+        candidates.removeIf(parent -> (role == CallableTypeSymbol.Role.INIT ? parent.getInit() : parent.getEntry()) == null);
+        if (candidates.isEmpty()) {
+            error(name, "no parent of `" + view.getName() + "` has an `" + what + "`");
+            return checkArgumentsOnly(call);
+        }
+        if (candidates.size() > 1) {
+            error(name, "more than one parent of `" + view.getName() + "` has an `" + what + "`",
+                "say which one, as in `call: super:" + candidates.get(0).getName() + "::" + what + "(...)`");
+            return checkArgumentsOnly(call);
+        }
+        return checkArguments(call, (CallableTypeSymbol) receiver.getCompiled().get(new Slot(candidates.get(0), what + "()")));
     }
 }

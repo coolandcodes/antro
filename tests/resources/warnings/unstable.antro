@@ -1,0 +1,7 @@
+# mode: dev
+# expect: `UNSTABLE_twice` is unstable and may change before its release
+require: "sys.module/io";
+def: UNSTABLE_twice(n .int) .int { retn n * 2; };
+begin: (void)
+  call: print(call: UNSTABLE_twice(4));
+end;

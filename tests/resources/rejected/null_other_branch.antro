@@ -1,0 +1,7 @@
+# mode: dev
+# expect: the return value is `.str`, but this value can be null
+require: "sys.module/io";
+def: pick(a &.str) .str { if (a == null) { retn a; } retn a; };
+begin: (void)
+  call: print("x");
+end;

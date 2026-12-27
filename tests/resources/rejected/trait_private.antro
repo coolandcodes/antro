@@ -1,0 +1,8 @@
+# mode: dev
+# expect: `walk` is part of the trait `Walks`, so it is always `publ`
+require: "sys.module/io";
+trait Walks { walk (void) .int };
+impl One on Walks { priv |> self&: walk (void) .int { retn 1; } };
+begin: (void)
+  call: print("x");
+end;

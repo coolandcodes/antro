@@ -1,0 +1,7 @@
+# mode: dev
+# expect: `text` is `.str`, but this value can be null
+require: "sys.module/io";
+begin: (void)
+  var maybe &.str = "a";
+  if (maybe != null) { maybe = null; var text .str = maybe; call: print(text); }
+end;

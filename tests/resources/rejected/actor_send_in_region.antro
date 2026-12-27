@@ -1,0 +1,12 @@
+# mode: dev
+# expect: `add` sends a message, and the fibre may have to wait for it
+require: "sys.module/io";
+require: "actors.module";
+impl Counter on Actor { init (void) void { publ |> count = 0; } publ |> self&: add (n .int) void { self:count += n; } priv |> self&: reset (void) void { self:count = 0; } };
+begin: (void)
+  const counter = call: Counter::spawn();
+  var x = 1;
+  synchronize_on: x;
+  call: counter::add(x);
+  release_on: x;
+end;

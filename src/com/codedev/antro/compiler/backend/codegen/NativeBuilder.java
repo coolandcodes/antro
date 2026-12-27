@@ -27,14 +27,17 @@ import java.util.regex.Pattern;
  */
 public final class NativeBuilder {
 
-    private static final String[] RUNTIME_FILES = { "antro_runtime.h", "antro_runtime.c" };
+    private static final String[] RUNTIME_FILES = { "antro_runtime.h", "antro_runtime.c", "antro_actors.c" };
 
     private final String clang;
     private final boolean optimize;
+    private final boolean usesActors;
 
-    public NativeBuilder(String clang, boolean optimize) {
+    /** @param usesActors whether to build the runtime with fibres and threads. */
+    public NativeBuilder(String clang, boolean optimize, boolean usesActors) {
         this.clang = clang;
         this.optimize = optimize;
+        this.usesActors = usesActors;
     }
 
     /**
@@ -64,6 +67,10 @@ public final class NativeBuilder {
 
             /* @HINT: Leave out the parts of the runtime that the program does not use */
             String system = System.getProperty("os.name").toLowerCase(Locale.ROOT);
+            if (usesActors) {
+                if (system.contains("win")) throw new IOException("actors are not supported on Windows yet");
+                command.addAll(List.of("-DANTRO_ACTORS=1", "-pthread", folder.resolve("antro_actors.c").toString()));
+            }
             if (system.contains("mac")) {
                 command.add("-Wl,-dead_strip");
             } else if (!system.contains("win")) {
