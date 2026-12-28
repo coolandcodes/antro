@@ -1,6 +1,7 @@
 package com.codedev.antro.compiler.entry.cli;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.ByteArrayOutputStream;
@@ -94,6 +95,22 @@ class CompiledProgramsTest {
         return new CommandLine(new Main()).execute(arguments.toArray(new String[0]));
     }
 
+    /** Every value has to be freed exactly once; one time too many ends the program. */
+    @ParameterizedTest
+    @MethodSource("programs")
+    void freesEveryValue(Path source) throws Exception {
+        System.setProperty("antro.check-counts", "true");
+        try {
+            for (String optimize : List.of("--no-optimize", "--optimize")) {
+                assertPrints(source, optimize);
+                String errors = Files.readString(folder.resolve("errors.txt"));
+                assertFalse(errors.contains("check: "), errors);
+            }
+        } finally {
+            System.clearProperty("antro.check-counts");
+        }
+    }
+
     private void assertPrints(Path source, String... more) throws Exception {
         Path executable = folder.resolve("program");
         Path output = folder.resolve("output.txt");
@@ -108,7 +125,7 @@ class CompiledProgramsTest {
         int exitCode = new ProcessBuilder(executable.toString())
             .directory(folder.toFile())
             .redirectOutput(output.toFile())
-            .redirectError(ProcessBuilder.Redirect.DISCARD)
+            .redirectError(folder.resolve("errors.txt").toFile())
             .start()
             .waitFor();
         assertEquals(expected, Files.readString(output) + "exit " + exitCode + "\n");

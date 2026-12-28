@@ -117,7 +117,7 @@ begin: (void)
   call: print(call: store::describe());
 
   const weak = call: Weak::spawn(true);
-  for (_i in 0..4) { call: weak::FATAL_fail(); }
+  for (_i in 0..3) { call: weak::FATAL_fail(); }
   call: print(call: weak::getHits());
   call: weak::FATAL_fail();
   call: weak::FATAL_fail();

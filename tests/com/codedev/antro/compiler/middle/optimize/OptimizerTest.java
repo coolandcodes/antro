@@ -103,6 +103,29 @@ class OptimizerTest {
     }
 
     @Test
+    void needsNoMemoryForAnObjectThatStaysInItsFunction() throws IOException {
+        String text = optimize("struct Pair { first .str, second .int };", """
+            const name = "a" + 1;
+            const pair = Pair[first = name, second = 2];
+            call: print(pair:first);
+            """);
+        String release = "release %";
+        assertFalse(text.contains(ALLOCATE), text);
+        assertTrue(text.contains(release), text);
+    }
+
+    @Test
+    void countsNothingForAnArgumentThatIsOnlyRead() throws IOException {
+        String text = optimize("""
+            struct Row { value .int };
+            def: sum(rows .Row[], n .int) .int { if (n == 0) { retn 0; } retn (call: rows::length()) + call: sum(rows, n - 1); };
+            """, "const rows = @{ Row[value = 1] };\ncall: print(call: sum(rows, 3));");
+        String function = text.substring(text.indexOf("sum"));
+        String retain = "retain";
+        assertFalse(function.substring(0, function.indexOf("antro.begin")).contains(retain), text);
+    }
+
+    @Test
     void keepsCallsThatCanPanic() throws IOException {
         String text = optimize("""
             def: pick(items .int[], at .int) .int { retn items[at]; };

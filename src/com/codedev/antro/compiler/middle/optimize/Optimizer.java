@@ -78,6 +78,7 @@ public final class Optimizer {
             changed |= GraphCleaner.run(function);
             changed |= ConstantPropagation.run(function);
             changed |= CopyPropagation.run(function);
+            changed |= CountRemoval.run(function, effects);
             changed |= ScalarReplacement.run(function);
             changed |= GraphCleaner.run(function);
             changed |= DeadCode.run(function, effects);

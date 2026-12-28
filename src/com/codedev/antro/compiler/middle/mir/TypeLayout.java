@@ -18,12 +18,17 @@ import com.codedev.antro.compiler.frontend.ast.support.ComplexTypeSymbol;
  * @param declaration the type that the program knows; null for memory that only the compiler uses.
  * @param isActor whether the second field is the actor that the object belongs to.
  * @param fields the type of every field, with the header first.
- * @param tags the runtime tag of every field, or -2 where there is nothing to 
- * copy when a value is sent to another actor.
+ * @param tags the runtime tag of every field that can hold a reference, -1 for
+ * `.any`, or -2 where there is nothing to count or to copy.
  */
 public record TypeLayout(Object identity, ComplexTypeSymbol declaration, List<MirType> fields, List<Integer> tags, boolean isActor) {
 
     public static final int NO_TAG = -2;
+
+    /** Whether a field can hold a reference to a value that is counted. */
+    public boolean isCounted(int index) {
+        return tags.get(index) != NO_TAG;
+    }
 
     public String name() {
         return declaration == null ? "message" : declaration.getName();

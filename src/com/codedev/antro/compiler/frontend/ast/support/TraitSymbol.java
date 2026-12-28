@@ -21,12 +21,18 @@ public final class TraitSymbol extends ComplexTypeSymbol {
     /** The trait in "actors.module" that turns an implementation into an actor. */
     public static final String ACTOR = "Actor";
 
-    private final Map<String, CallableTypeSymbol> functions = new LinkedHashMap<>();
-    private final boolean actor;
+    /** The trait in "actors.module" for an actor that wants to know when one that it started gave up. */
+    public static final String SUPERVISOR = "Supervisor";
 
-    public TraitSymbol(String name, String fileName, boolean actor) {
+    /** The trait in "actors.module" that says how often an actor can panic. */
+    public static final String RESTART_LIMIT = "RestartLimit";
+
+    private final Map<String, CallableTypeSymbol> functions = new LinkedHashMap<>();
+    private final boolean fromActorsModule;
+
+    public TraitSymbol(String name, String fileName, boolean fromActorsModule) {
         super(name, Symbol.Kind.TRAIT, fileName);
-        this.actor = actor;
+        this.fromActorsModule = fromActorsModule;
     }
 
     public boolean defineFunction(CallableTypeSymbol function) {
@@ -38,7 +44,15 @@ public final class TraitSymbol extends ComplexTypeSymbol {
     }
 
     public boolean isActor() {
-        return actor;
+        return fromActorsModule && getName().equals(ACTOR);
+    }
+
+    public boolean isSupervisor() {
+        return fromActorsModule && getName().equals(SUPERVISOR);
+    }
+
+    public boolean isRestartLimit() {
+        return fromActorsModule && getName().equals(RESTART_LIMIT);
     }
 
     /** The name of every field and function. */

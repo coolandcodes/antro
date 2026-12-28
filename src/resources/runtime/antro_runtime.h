@@ -13,6 +13,7 @@
 #ifndef ANTRO_RUNTIME_H
 #define ANTRO_RUNTIME_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 /*
@@ -91,18 +92,67 @@ typedef struct AntroEnum {
     const AntroStr *itemName;
 } AntroEnum;
 
+/* @INFO: What a piece of memory holds, which says where its references are */
+enum { ANTRO_KIND_STR, ANTRO_KIND_ARR, ANTRO_KIND_ELEMENTS, ANTRO_KIND_OBJECT, ANTRO_KIND_ERR };
+
 /*
- * @INFO: What stands in front of everything that can change, in programs with 
- * actors. It lets an actor go back to the state it had before a message.
+ * @INFO: What stands in front of every value on the heap. `count` says how many
+ * references there are. The compiler inserts the code that counts them.
  *
- * @NOTE: `LlvmIRComposer.STAMP_OFFSET` depends on the size and on `stamp`.
+ * A negative count marks what is never freed: parts of the program itself, 
+ * global constants and actors.
+ *
+ * With actors there is more, for going back to the state before a message.
+ *
+ * @NOTE: `LlvmIRComposer` depends on the places of `stamp` and `count`.
  */
 typedef struct AntroBlock {
-    void *shadow;    /* the state cache: the content after the last message that went well */
-    uint64_t stamp;  /* the message that made or last changed the block */
+#if ANTRO_ACTORS
+    void *shadow;       /* the state cache: the content after the last message that went well */
+    uint64_t stamp;     /* the message that made or last changed the block */
+    uint64_t *marks;    /* for a large block: a bit for every section that changed */
+#endif
     int64_t size;
-    uint64_t *marks; /* for a large block: a bit for every section that changed */
+    int32_t count;
+    uint16_t place;       /* how far the block is from the start of its chunk, divided by 16 */
+    int8_t elementTag;    /* only for the elements of an array */
+    uint8_t kind : 4;
+    uint8_t isDoomed : 1; /* waits for the end of the message to be freed */
 } AntroBlock;
+
+#define ANTRO_BLOCK(value) ((AntroBlock *) (value) - 1)
+
+typedef struct AntroChunk AntroChunk;
+
+/* @INFO: Chunks that belong together, but to no arena yet: the copies in a message that is on its way. */
+typedef struct AntroParcel {
+    AntroChunk *first, *last;
+} AntroParcel;
+
+/*
+ * @INFO: An arena is the memory of one actor, or of `begin`. New values go to 
+ * the end of its newest chunk. Only one core uses an arena at a time, so that
+ * nothing here needs a lock; when an actor moves, its arena moves with it.
+ *
+ *   - `own` are the chunks for new values; the first one is the newest. A place
+ *     that is freed goes to the list for its size.
+ *   - `loose` are chunks for one large value each, and those that came with the
+ *     message that the actor works on now.
+ *
+ * A chunk goes as soon as nothing in it is used. The newest one starts from 
+ * the front instead.
+ */
+typedef struct AntroArena {
+    AntroChunk *own;
+    AntroChunk *loose;
+    void **places;          /* @HINT: only there when something was freed before the rest */
+    uint64_t filled;        /* a bit for every list that is not empty */
+    int32_t arrived;        /* how many chunks came with messages */
+    AntroParcel outgoing;   /* copies for the message that is made now */
+} AntroArena;
+
+/* @HINT: The arena of what runs now */
+extern ANTRO_LOCAL AntroArena *antro_arena;
 
 /* @HINT: The error that is currently panicking, or NULL */
 extern ANTRO_LOCAL AntroErr *antro_panicking;
@@ -115,9 +165,22 @@ extern ANTRO_LOCAL int32_t antro_budget;
 
 void antro_start(int32_t argc, char **argv);
 void antro_stop(void);
+void antro_leave_core(void);
 int32_t antro_run(void (*setUp)(void), int32_t (*begin)(void));
-void *antro_alloc(int64_t size);
+void *antro_new(int64_t size, int kind);
 void *antro_alloc_block(int64_t size);
+void antro_free_block(AntroBlock *block);
+void *antro_new_outgoing(int64_t size, int kind);
+AntroParcel antro_seal(void);
+void antro_adopt(AntroParcel *parcel);
+void antro_settle_arrived(void);
+void antro_drop_parcel(AntroParcel *parcel);
+void antro_drop_arena(void);
+void antro_keep_constants(AntroArena *arena);
+void antro_empty_constants(AntroArena *arena); /* @HINT: only with `ANTRO_CHECK_COUNTS` */
+int64_t antro_count_values(const AntroArena *arena);
+void antro_destroy(void *value);
+AntroStr *antro_str_new(const char *data, int64_t length);
 void antro_out_of_memory(void);
 int64_t antro_monotonic(void);
 void antro_report_error(const char *title, AntroErr *error);
@@ -134,10 +197,41 @@ void *antro_arr_at(AntroArr *array, int64_t position, const char *where);
 
 AntroStr *antro_to_str(const AntroAny *value);
 
+/*
+ * @INFO: The rules for ownership. They hold for every function here:
+ *
+ *   - what a function gets still belongs to the caller
+ *   - what a function returns, or writes through `AntroErr **`, belongs to the caller
+ *   - the exceptions take over what they get: `antro_panic`, `antro_arr_push` 
+ *     and storing a value in memory
+ */
+static inline void antro_retain(const void *value) {
+    if (value != NULL && ANTRO_BLOCK(value)->count >= 0) ANTRO_BLOCK(value)->count++;
+}
+
+static inline void antro_release(void *value) {
+    if (value == NULL || ANTRO_BLOCK(value)->count < 0) return;
+#ifdef ANTRO_CHECK_COUNTS
+    if (ANTRO_BLOCK(value)->count == 0) __builtin_trap();
+#endif
+    if (--ANTRO_BLOCK(value)->count == 0) antro_destroy(value);
+}
+
+/* @INFO: A place that holds a reference: a pointer, or an `AntroAny` that may have one. */
+typedef void (*AntroVisitor)(void *place, int isAny, void *data);
+void antro_visit(const AntroBlock *block, char *content, int64_t from, int64_t to, AntroVisitor visit, void *data);
+
+static inline void *antro_reference(const void *place, int isAny) {
+    if (!isAny) return *(void *const *) place;
+    const AntroAny *value = place;
+    return value->tag >= ANTRO_TAG_STR ? (void *) (intptr_t) value->bits : NULL;
+}
+
 #if ANTRO_ACTORS
 
 /* @INFO: Defined in `antro_actors.c` */
 void antro_touch(void *block, int64_t from, int64_t length);
+int antro_doom(AntroBlock *block);
 int antro_offload(void (*work)(void *), void *data);
 int antro_fiber_sleep(int64_t milliseconds);
 #define ANTRO_TOUCH(block, from, length) antro_touch(block, from, length)

@@ -54,7 +54,7 @@ final class Effects {
     /** Functions of the runtime that have an effect but never panic. */
     private static final Set<String> ONLY_WRITE = Set.of(
         "antro_panic_again", "antro_eject", "antro_report", "antro_take_panic", "antro_send", "antro_message_new", "antro_message_free",
-        "antro_copy_any", "antro_arr_reverse", "antro_actor_new",
+        "antro_copy_any", "antro_arr_reverse", "antro_actor_new", "antro_actor_supervise",
         "antro_region_enter", "antro_region_leave", "antro_region_reset", "antro_yield_now"
     );
 
@@ -140,7 +140,7 @@ final class Effects {
         return !library.isHarmless(name);
     }
 
-    private boolean canWrite(String name) {
+    boolean canWrite(String name) {
         if (facts.containsKey(name)) return facts.get(name).writes();
         return !PURE.contains(name) && !ONLY_PANIC.contains(name) && !library.isPure(name);
     }

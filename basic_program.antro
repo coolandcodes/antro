@@ -2,11 +2,11 @@ require: "sys.module/io";
 
 def: MAX 200; 
 
-begin: (void)
+begin: (void) void
     var value = call: multiplyByTwo(MAX, 2);
     call: print(f"value = {value}");
 end;
 
-def: multiplyByTwo(c, d) {
+def: multiplyByTwo(c .int, d .int) .int {
     retn c * d;
 };

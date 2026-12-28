@@ -7,7 +7,14 @@ The Antro compiler is implemented using a predictive recursive descent parser wi
 ### Building And Running This Project
 
 ```bash
-mvn clean && rm -rf ./dist && mkdir -p ./dist
+# if the `dist` folder exits from a previous install/build
+rm -rf ./dist && mkdir -p ./dist
+
+# either of the 2 commands depending on whether you are on windows or not or whether `mvn` command is found
+mvn clean install | sh mvnw clean install
+
+# check if duplicate artifact files
+mvn dependency:tree -Ddetail=true | sh mvnw dependency:tree -Ddetail=true
 
 mvn package -Djavacpp.platform=linux-x86_64
 mvn package -Djavacpp.platform=macosx-arm64
@@ -20,10 +27,10 @@ java -jar dist/antro.jar basic_program.antro && ./basic_program
 java -jar dist/antro.jar --build-mode=prod -o basic basic_program.antro
 
 # run the tests (these need `clang` on the PATH)
-mvn test -DskipTests=false -Djavacpp.platform=linux-x86_64
+mvn test -DskipTests=false -Djavacpp.platform=linux-x86_64 | sh mvnw test -DskipTests=false -Djavacpp.platform=linux-x86_64
 ```
 
-Besides Java 24 or later, `antroc` needs `clang` v19 or later. Use `--clang` when it has another name, and `--emit-ir` to stop after the `.ll` file. `--emit-mir` prints the mid-level IR, and `--optimize` or `--no-optimize` turns the optimizer on or off (NOTE: it is always on with `--build-mode=prod`).
+Besides Java v23+ or later, `antroc` needs `clang` v19 or later. Use `--clang` when it has another name, and `--emit-ir` to stop after the `.ll` file. `--emit-mir` prints the mid-level IR, and `--optimize` or `--no-optimize` turns the optimizer on or off (NOTE: it is always on with `--build-mode=prod`).
 
 ### Maven Wrapper Generation (Optional)
 
@@ -52,7 +59,7 @@ mvn wrapper:wrapper -Dmaven=3.9.12 -Dtype=script
    Visitor (AST)   Visitor (AST->HIR)    Visitor (CFG->MIR)   Visitor (CFG->MIR)     Visitor (CFG->MIR)
 ```
 
-In the current implementation, the scope resolver and the type checker work on the AST. The AST is then lowered to a mid-level IR (MIR): basic blocks that form a control-flow graph (CFG). Definite assignment, safe return and the other flow checks run on that graph, then the optimizer, and the `LLVM IR` is generated from what is left. Reference counting and drop elaboration come next; until then, memory is freed when the program ends.
+In the current implementation, the scope resolver and the type checker work on the AST. The AST is then lowered to a mid-level IR (MIR): basic blocks that form a control-flow graph (CFG). Definite assignment, safe return and the other flow checks run on that graph, then the optimizer, and the `LLVM IR` is generated from what is left. The lowering also inserts the reference counting (see **Memory** below). Drop elaboration comes next.
 
 | Check on the CFG | What it finds |
 | --- | --- |
@@ -134,6 +141,7 @@ It runs on the MIR, before `LLVM` does the general work on registers, loops and 
 - **Panic analysis**: finds the functions that can never panic, and drops the check after every call to them. The same goes for comparisons with `null` whose answer is known.
 - **Function inlining**: puts small functions, and those that are called once, in the place of the call.
 - **Scalar replacement**: an object that never leaves its function becomes a set of variables, without any memory.
+- **Count removal**: reference counting goes where it makes no difference, e.g. one reference more and then one less with nothing in between that could free the value.
 - **Monomorphization**: generic functions and types, and the functions of abstract implementations, get one copy for every set of types. A call on a trait compares the type of the value and then calls a known function, so it can be inlined as well.
 
 `benchmarks/optimizer.antro` and `benchmarks/actors.antro` measure the results.
@@ -339,7 +347,7 @@ The `static` keyword (similar to same in C programming language) is used in _ant
 ```antro
 enum ShipState {
   FLOAT (.uint8) = 2 + 4, # primitive type (.int)
-  SINK (.uint8, .str) = 4 # primitive and reference type (.int)
+  SINK (.uint8, .str) = 4 # primitive type (.uint8) and reference type (.str)
 };
 
 var state .ShipState of SINK = ShipState:SINK # assigns the value of 4
@@ -347,7 +355,7 @@ var state .ShipState of SINK = ShipState:SINK # assigns the value of 4
 # ----------------------------------------------------------------------
 
 struct LinkedNode<T> {
-  next &.LinkedNode<T>, # reference type (.LinkedNode)
+  next &.LinkedNode<T>, # cannot be null (.LinkedNode)
   value T # any type (.any)
 }
 
@@ -573,14 +581,62 @@ end;
 
 - An actor works on one message at a time. Calls to `void` functions return at once; the others make the calling fibre wait, and so do functions with `->> .Err`.
 - Arguments and replies are copied, and the fields of an actor cannot be read from outside, so actors never share memory that can change. An actor cannot use a global array, struct or other value that can change either.
-- **A panic does not end the program.** The supervisor of the core gives the actor back the state from before the message, reports the panic on the error output and drops the message. A caller that waits gets the panic as an error if the function has `->> .Err`, and as a panic otherwise. After 5 panics in 10 seconds the actor is stopped. A panic in `init` or `entry` goes to the code that called `spawn`.
+- **A panic does not end the program.** The supervisor of the core gives the actor back the state from before the message, reports the panic on the error output and drops the message. A caller that waits gets the panic as an error if the function has `->> .Err`, and as a panic otherwise. After more than 3 panics in 5 seconds the actor is stopped (see below). A panic in `init` or `entry` goes to the code that called `spawn`.
 - **The state cache** makes that cheap. The runtime keeps a second copy of what the actor changes, and only brings the changed structs, and 4 KB sections of arrays, up to date after each message.
 - There is one thread per core, with a queue for every ordered pair of cores. A fibre lets others run after about 4,000 loop turns and recursive calls, except between `synchronize_on: x;` and `release_on: x;`. I/O and messages are compile errors there. `yield_if_needed;` yields at once.
 - A core without work takes over whole actors, with their mailbox and cache, between two messages. Messages from one actor to another still arrive in order.
 - Reading and writing files, `readLine` and `sleep` only stop the fibre that calls them. `fiber_cpu_time()` in `"sys.module/time"` gives the time in nanoseconds that the fibre itself has been running.
 - The program ends when `begin` is done and no messages are left. Actors that wait for each other in a circle get a panic instead of waiting forever.
 
-Actors need Linux or macOS on x86-64 or arm64. `ANTRO_CORES=2` limits the number of cores when the program runs. Memory is not freed before the program ends yet, so an actor that runs for days will grow.
+Actors need Linux or macOS on x86-64 or arm64. `ANTRO_CORES=2` limits the number of cores when the program runs.
+
+##### Restart limits and supervisors
+
+An actor that keeps failing must not restart forever. The actor that calls `spawn` is the parent of the new one, and this is what happens when an actor panics too often:
+
+1. The actor gives up. It stops, together with every actor below it.
+2. Its parent is told, through the trait `Supervisor`. It can start a new one, or go on without it.
+3. A parent without that trait takes the failure as a panic of its own. So it counts for the parent's limit, and can go further up.
+4. When no actor is above it, the failure is reported on the error output, and the rest of the program goes on.
+
+```antro
+require: "actors.module";
+require: "sys.module/io";
+require: "errors.module";
+
+impl Worker on Actor, RestartLimit {
+  init (void) void {
+    publ |> maxRestarts = 1; # stop at the second panic
+    publ |> withinSeconds = 10;
+  }
+  publ |> self&: FATAL_work (void) void { var error = call: Error::new("broken"); panic_on error; }
+};
+
+impl Boss on Actor, Supervisor {
+  init (void) void { priv |> worker = call: Worker::spawn(); priv |> started = 1; }
+  publ |> self&: childFailed (child .Actor, reason .Err) void {
+    if (child == self:worker) { self:worker = call: Worker::spawn(); self:started += 1; }
+  }
+  publ |> self&: give (void) void { const worker = self:worker; call: worker::FATAL_work(); }
+  publ |> self&: count (void) .int { retn self:started; }
+};
+```
+
+#### Memory
+
+The compiler counts references. Every string, array, struct, enum item, object and error has a count, and is freed when the last reference to it goes away. There is nothing to write for that, and it is the same in every build mode.
+
+- A variable, a field and an element own what they hold. Arguments still belong to the caller, and a result belongs to the caller too, so most calls count nothing.
+- When a function ends early, through `retn`, `eject_on` or a panic, whatever it still holds is freed after its `defer` blocks.
+- After a panic in an actor, the counts go back together with the state.
+
+The runtime takes the memory from **arenas**. `begin` has one, and so has every actor. An arena belongs to one core at a time, so neither allocating nor counting needs a lock, and it moves along when an actor does.
+
+- New values go one after the other into chunks of 512 bytes to 32 KB. A freed place is used again for a value of the same size, and a chunk goes back as soon as nothing in it is used.
+- The copies in a message have chunks of their own, which the receiver takes over.
+- When an actor stops, its whole arena goes at once.
+
+**Values that refer to each other in a circle are not freed one by one**, because their counts never get to 0. Inside an actor they go when the actor stops, and in `begin` when the program ends. Set one of the references to `null` to free them earlier. The few hundred bytes that identify an actor also stay until the program ends, because any other actor may still refer to it.
 
 ## License 
 

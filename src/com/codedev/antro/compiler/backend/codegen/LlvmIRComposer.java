@@ -49,7 +49,10 @@ import static org.bytedeco.llvm.global.LLVM.*;
 public final class LlvmIRComposer implements AutoCloseable {
 
     /** @NOTE: Shared with `AntroBlock` in `antro_runtime.h`: how far in front of an object its stamp is. */
-    private static final long STAMP_OFFSET = -24;
+    private static final long STAMP_OFFSET = -32;
+
+    /** @NOTE: The same for the count of references, which stands there in every program. */
+    private static final long COUNT_OFFSET = -8;
 
     private final LLVMContextRef context;
     private final LLVMModuleRef module;
@@ -63,6 +66,9 @@ public final class LlvmIRComposer implements AutoCloseable {
     private final LLVMTypeRef doubleType;
     private final LLVMTypeRef pointerType;
     private final LLVMTypeRef anyType;
+
+    /** @NOTE: From here on, the tags of `.any` stand for references; see `ANTRO_TAG_STR`. */
+    private static final long FIRST_REFERENCE_TAG = 11;
 
     private MirModule program;
     private boolean usesActors;
@@ -218,6 +224,8 @@ public final class LlvmIRComposer implements AutoCloseable {
                 if (usesActors) generateBarrier(value(i.base()));
                 yield null;
             }
+            case Instruction.Retain i -> generateCount(i.value(), "antro.retain");
+            case Instruction.Release i -> generateCount(i.value(), "antro.release");
             case Instruction.YieldPoint i -> {
                 if (usesActors) generateYieldPoint();
                 yield null;
@@ -317,6 +325,57 @@ public final class LlvmIRComposer implements AutoCloseable {
         callRuntime("antro_barrier", voidType, object);
         LLVMBuildBr(builder, next);
         LLVMPositionBuilderAtEnd(builder, next);
+    }
+
+    /** Count one reference more or less, with a small function that LLVM can move into place. */
+    private LLVMValueRef generateCount(Value counted, String name) {
+        LLVMValueRef value = value(counted);
+        if (counted.type() == MirType.POINTER) return call(functionTypeOf(voidType, pointerType), countFunction(name), value);
+        LLVMValueRef tag = LLVMBuildExtractValue(builder, value, 0, ""), bits = LLVMBuildExtractValue(builder, value, 1, "");
+        LLVMValueRef isReference = LLVMBuildICmp(builder, LLVMIntSGE, tag, LLVMConstInt(i64Type, FIRST_REFERENCE_TAG, 0), "");
+        LLVMValueRef pointer = LLVMBuildIntToPtr(builder, bits, pointerType, "");
+        LLVMValueRef target = LLVMBuildSelect(builder, isReference, pointer, LLVMConstNull(pointerType), "");
+        return call(functionTypeOf(voidType, pointerType), countFunction(name), target);
+    }
+
+    private LLVMValueRef countFunction(String name) {
+        LLVMValueRef known = LLVMGetNamedFunction(module, name);
+        if (known != null && !known.isNull()) return known;
+
+        LLVMBasicBlockRef outer = LLVMGetInsertBlock(builder);
+        LLVMValueRef made = LLVMAddFunction(module, name, functionTypeOf(voidType, pointerType));
+        LLVMSetLinkage(made, LLVMInternalLinkage);
+        LLVMBasicBlockRef entry = LLVMAppendBasicBlockInContext(context, made, "entry");
+        LLVMBasicBlockRef look = LLVMAppendBasicBlockInContext(context, made, "look");
+        LLVMBasicBlockRef change = LLVMAppendBasicBlockInContext(context, made, "change");
+        LLVMBasicBlockRef end = LLVMAppendBasicBlockInContext(context, made, "end");
+        LLVMValueRef object = LLVMGetParam(made, 0);
+
+        LLVMPositionBuilderAtEnd(builder, entry);
+        LLVMBuildCondBr(builder, LLVMBuildIsNull(builder, object, ""), end, look);
+        LLVMPositionBuilderAtEnd(builder, look);
+        LLVMValueRef place = LLVMBuildInBoundsGEP2(builder, i8Type, object, oneOf(LLVMConstInt(i64Type, COUNT_OFFSET, 1)), 1, "");
+        LLVMValueRef count = LLVMBuildLoad2(builder, i32Type, place, "");
+        /* @HINT: A negative count is for values that are never freed. They can be in memory that cannot be written. */
+        LLVMBuildCondBr(builder, LLVMBuildICmp(builder, LLVMIntSLT, count, LLVMConstNull(i32Type), ""), end, change);
+
+        LLVMPositionBuilderAtEnd(builder, change);
+        boolean isRetain = name.equals("antro.retain");
+        LLVMValueRef after = LLVMBuildAdd(builder, count, LLVMConstInt(i32Type, isRetain ? 1 : -1, 1), "");
+        LLVMBuildStore(builder, after, place);
+        if (isRetain) {
+            LLVMBuildBr(builder, end);
+        } else {
+            LLVMBasicBlockRef last = LLVMAppendBasicBlockInContext(context, made, "last");
+            LLVMBuildCondBr(builder, LLVMBuildICmp(builder, LLVMIntEQ, after, LLVMConstNull(i32Type), ""), last, end);
+            LLVMPositionBuilderAtEnd(builder, last);
+            callRuntime("antro_destroy", voidType, object);
+            LLVMBuildBr(builder, end);
+        }
+        LLVMPositionBuilderAtEnd(builder, end);
+        LLVMBuildRetVoid(builder);
+        LLVMPositionBuilderAtEnd(builder, outer);
+        return made;
     }
 
     private void generateYieldPoint() {
@@ -440,9 +499,13 @@ public final class LlvmIRComposer implements AutoCloseable {
 
     private LLVMValueRef newString(String text, String name) {
         byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
-        return newConstant(constantStruct(
+        /* @HINT: The same start as `AntroBlock`, with a count that says that nobody frees it */
+        LLVMValueRef block = newConstant(constantStruct(
+            LLVMConstNull(i64Type), LLVMConstInt(i32Type, -1, 1), LLVMConstNull(i32Type),
             LLVMConstInt(i64Type, bytes.length, 0), LLVMConstStringInContext2(context, new BytePointer(bytes), bytes.length, 0)
         ), name);
+        LLVMValueRef[] path = { LLVMConstNull(i32Type), LLVMConstInt(i32Type, 3, 0) };
+        return LLVMConstGEP2(LLVMGlobalGetValueType(block), block, new PointerPointer<>(path), 2);
     }
 
     /** A C string, for messages. */

@@ -2,6 +2,7 @@ package com.codedev.antro.compiler.backend.codegen;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -11,8 +12,6 @@ import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 /*
  * Antro Compiler Project
@@ -27,9 +26,15 @@ import java.util.regex.Pattern;
  */
 public final class NativeBuilder {
 
+    private static final String DEFAULT_CLANG = "clang";
+    private static final int OLDEST_VERSION = 15; // @INFO: the first one that reads the type `ptr` without a flag
+
+    /** Where Homebrew keeps its LLVM, which it does not put on the PATH. */
+    private static final List<String> HOMEBREW_FOLDERS = List.of("/opt/homebrew/opt/", "/usr/local/opt/");
+
     private static final String[] RUNTIME_FILES = { "antro_runtime.h", "antro_runtime.c", "antro_actors.c" };
 
-    private final String clang;
+    private String clang;
     private final boolean optimize;
     private final boolean usesActors;
 
@@ -46,7 +51,15 @@ public final class NativeBuilder {
      * @throws IOException when clang cannot be started.
      */
     public int build(Path irFile, Path executable) throws IOException, InterruptedException {
-        warnAboutVersion();
+        if (!canReadIr(clang)) {
+            String other = clang.equals(DEFAULT_CLANG) ? findOther() : null;
+            if (other == null) {
+                explain();
+                return 1;
+            }
+            System.err.println("note: using `" + other + "`, because `" + clang + "` is too old (" + describe(clang) + ")");
+            clang = other;
+        }
         Path folder = Files.createTempDirectory("antro-runtime");
 
         try {
@@ -77,6 +90,8 @@ public final class NativeBuilder {
                 command.add("-Wl,--gc-sections");
                 command.add("-lm");
             }
+            /* @INFO: Only for the tests: such a program reports every value that it forgot to free */
+            if (Boolean.getBoolean("antro.check-counts")) command.add("-DANTRO_CHECK_COUNTS");
             return new ProcessBuilder(command).inheritIO().start().waitFor();
         } finally {
             for (String name : RUNTIME_FILES) Files.deleteIfExists(folder.resolve(name));
@@ -84,20 +99,55 @@ public final class NativeBuilder {
         }
     }
 
-    /** An older clang can refuse IR that was written by a newer LLVM. */
-    private void warnAboutVersion() throws IOException, InterruptedException {
+    /**
+     * Let clang read one line of IR. The version number alone does not tell, 
+     * because Apple counts its versions differently.
+     *
+     * @throws IOException when there is no such clang.
+     */
+    private static boolean canReadIr(String clang) throws IOException, InterruptedException {
+        Process process = new ProcessBuilder(clang, "-Wno-override-module", "-x", "ir", "-S", "-emit-llvm", "-o", "-", "-")
+            .redirectErrorStream(true).start();
+        try (OutputStream input = process.getOutputStream()) {
+            input.write("@probe = external global ptr\n".getBytes(StandardCharsets.UTF_8));
+        } catch (IOException ex) {
+            // @HINT: It stopped before it read everything; the exit code says the rest
+        }
+        process.getInputStream().readAllBytes();
+        return process.waitFor() == 0;
+    }
+
+    private static String findOther() throws InterruptedException {
+        List<String> candidates = new ArrayList<>();
+        int newest = LlvmIRComposer.getLlvmVersion();
+        for (String folder : HOMEBREW_FOLDERS) {
+            candidates.add(folder + "llvm@" + newest + "/bin/clang");
+            candidates.add(folder + "llvm/bin/clang");
+        }
+        for (int version = newest; version >= OLDEST_VERSION; version--) candidates.add("clang-" + version);
+
+        for (String candidate : candidates) {
+            try {
+                if (canReadIr(candidate)) return candidate;
+            } catch (IOException ex) {
+                // @HINT: Not installed, so try the next one
+            }
+        }
+        return null;
+    }
+
+    private static String describe(String clang) throws IOException, InterruptedException {
         Process process = new ProcessBuilder(clang, "--version").redirectErrorStream(true).start();
         String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
         process.waitFor();
+        return output.lines().findFirst().orElse("unknown version").trim();
+    }
 
-        Matcher matcher = Pattern.compile("clang version (\\d+)").matcher(output);
-        if (output.startsWith("Apple") || !matcher.find()) return; // @INFO: Apple counts its versions differently
-
-        int version = Integer.parseInt(matcher.group(1));
-        int needed = LlvmIRComposer.getLlvmVersion();
-        if (version < needed) {
-            System.err.println("warning: `" + clang + "` is version " + version + " but the code is written by LLVM " + needed
-                + "; if it is refused, install clang " + needed + " or point to it with `--clang`");
-        }
+    private void explain() throws IOException, InterruptedException {
+        int wanted = LlvmIRComposer.getLlvmVersion();
+        boolean isMac = System.getProperty("os.name").toLowerCase(Locale.ROOT).contains("mac");
+        System.err.println("error: `" + clang + "` is too old for the code that antroc writes (" + describe(clang) + ")");
+        System.err.println("    = help: install clang " + wanted
+            + (isMac ? " with `brew install llvm@" + wanted + "` or `sudo port install clang-19`; antroc finds it by itself" : ", or point to a newer one with `--clang`"));
     }
 }

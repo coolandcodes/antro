@@ -98,7 +98,7 @@ public final class FlowChecker {
         Map<Value.Slot, Integer> stores = new HashMap<>();
         for (BasicBlock block : graph.getOrder()) {
             for (Instruction instruction : block.getInstructions()) {
-                if (instruction instanceof Instruction.Store store && store.address() instanceof Value.Slot slot) {
+                if (instruction instanceof Instruction.Store store && store.at() != null && store.address() instanceof Value.Slot slot) {
                     stores.merge(slot, 1, Integer::sum);
                 }
             }

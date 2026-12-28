@@ -1,0 +1,11 @@
+# mode: dev
+# expect: the trait `Supervisor` only works for an actor, and `Boss` is none
+require: "actors.module";
+require: "errors.module";
+impl Boss on Supervisor {
+  init (void) void { }
+  publ |> self&: childFailed (child .Actor, reason .Err) void { }
+};
+begin: (void)
+  const boss = call: Boss::new();
+end;

@@ -1,0 +1,137 @@
+require: "actors.module";
+require: "sys.module/io";
+require: "sys.module/time";
+require: "errors.module";
+
+impl Leaf on Actor {
+  init (void) void { priv |> count = 0; }
+  publ |> self&: FATAL_crash (void) void { self:count = 100; var none .int[] = @{}; call: none::pop(); }
+  publ |> self&: UNSAFE_count (void) .int ->> .Err {
+    var error = call: Error::new("no count");
+    if (self:count < 0) { eject_on error; }
+    self:count++;
+    retn self:count;
+  }
+};
+
+# Starts another one in the place of every actor that gives up
+impl Boss on Actor, Supervisor {
+  init (void) void {
+    priv |> workers = @{ call: Leaf::spawn(), call: Leaf::spawn() };
+    priv |> replaced = 0;
+    priv |> last = "";
+  }
+  publ |> self&: childFailed (child .Actor, reason .Err) void {
+    for (i in 0..2) {
+      if (child == self:workers[i]) {
+        self:workers[i] = call: Leaf::spawn();
+        self:replaced = self:replaced * 10 + i + 1;
+      }
+    }
+    self:last = reason:message;
+  }
+  publ |> self&: worker (at .int) .Leaf { retn self:workers[at]; }
+  publ |> self&: getReplaced (void) .int { retn self:replaced; }
+};
+
+# Knows nothing about failures below it, so they count as its own
+impl Middle on Actor, RestartLimit {
+  init ($max .int) void {
+    publ |> maxRestarts = $max;
+    publ |> withinSeconds = 60;
+    priv |> leaves = @{ call: Leaf::spawn(), call: Leaf::spawn() };
+  }
+  publ |> self&: leaf (at .int) .Leaf { retn self:leaves[at]; }
+  publ |> self&: UNSAFE_ping (void) .int ->> .Err {
+    var error = call: Error::new("no ping");
+    if (call: self:leaves::length() == 0) { eject_on error; }
+    retn 1;
+  }
+};
+
+impl Top on Actor, Supervisor {
+  init (void) void {
+    priv |> middle = call: Middle::spawn(0);
+    priv |> failures = 0;
+  }
+  publ |> self&: childFailed (_child .Actor, _reason .Err) void { self:failures++; }
+  publ |> self&: getMiddle (void) .Middle { retn self:middle; }
+  publ |> self&: getFailures (void) .int { retn self:failures; }
+};
+
+# Panics while it deals with a failure
+impl Clumsy on Actor, Supervisor, RestartLimit {
+  init (void) void {
+    publ |> maxRestarts = 0;
+    publ |> withinSeconds = 1;
+    priv |> leaf = call: Leaf::spawn();
+  }
+  publ |> self&: childFailed (_child .Actor, reason .Err) void { panic_on reason; }
+  publ |> self&: getLeaf (void) .Leaf { retn self:leaf; }
+};
+
+def: FATAL_wreck(leaf .Leaf, times .int) void {
+  for (_i in 0..times) { call: leaf::FATAL_crash(); }
+};
+
+def: isAlive(leaf .Leaf) .bool {
+  var error = call: Error::new("gone");
+  const count = call: leaf::UNSAFE_count() -> eject_on error -> use { retn 0; };
+  retn count > 0;
+};
+
+# The news of a failure comes as a message of its own, so wait until it had its effect
+def: waitUntilGone(leaf .Leaf) .str {
+  while (call: isAlive(leaf)) { call: sleep(1); }
+  retn "gone";
+};
+
+begin: (void)
+  var error = call: Error::new("no answer");
+
+  # Three panics are fine, and undo what the message changed
+  const boss = call: Boss::spawn();
+  const second = call: boss::worker(1);
+  const first = call: boss::worker(0);
+  call: FATAL_wreck(second, 3);
+  call: print(call: second::UNSAFE_count() -> eject_on error -> use { retn -1; });
+
+  # The fourth is one too many; the parent starts another one
+  call: FATAL_wreck(second, 1);
+  call: print(call: waitUntilGone(second));
+  while (call: boss::getReplaced() == 0) { call: sleep(1); }
+  call: print(call: boss::getReplaced());
+  call: print(call: isAlive(call: boss::worker(1)));
+  call: print(call: isAlive(first));
+
+  # `Middle` cannot deal with it and gets over nothing, so it stops with its other leaf
+  const top = call: Top::spawn();
+  const middle = call: top::getMiddle();
+  const left = call: middle::leaf(0);
+  const right = call: middle::leaf(1);
+  call: FATAL_wreck(left, 4);
+  while (call: top::getFailures() == 0) { call: sleep(1); }
+  call: print(call: waitUntilGone(right));
+  call: print(call: middle::UNSAFE_ping() -> eject_on error -> use { retn -1; });
+  call: print(call: top::getFailures());
+
+  # With a higher limit it goes on, and so does its other leaf
+  const strong = call: Middle::spawn(2);
+  call: FATAL_wreck(call: strong::leaf(0), 4);
+  call: print(call: waitUntilGone(call: strong::leaf(0)));
+  call: print(call: isAlive(call: strong::leaf(1)));
+  call: print(call: strong::UNSAFE_ping() -> eject_on error -> use { retn -1; });
+
+  # A failure that reaches the top leaves the rest of the program alone
+  const clumsy = call: Clumsy::spawn();
+  const leaf = call: clumsy::getLeaf();
+  call: FATAL_wreck(leaf, 4);
+  call: print(call: waitUntilGone(leaf));
+  call: print(call: isAlive(first));
+
+  defer {
+    pause (caught) { call: print(caught:message); };
+  }
+  const never = call: Middle::spawn(-1);
+  call: print(call: never::UNSAFE_ping() -> eject_on error -> use { retn -1; });
+end;

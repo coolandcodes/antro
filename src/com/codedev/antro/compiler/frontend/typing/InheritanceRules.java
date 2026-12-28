@@ -44,6 +44,7 @@ final class InheritanceRules {
 
     void check(ImplementationSymbol child) {
         checkTraits(child);
+        checkSupervision(child);
         checkParents(child);
         checkOwnMembers(child);
         checkExposed(child);
@@ -81,6 +82,16 @@ final class InheritanceRules {
                     }
                 }
             }
+        }
+    }
+
+    /** The traits that tell the runtime how to supervise do nothing for an ordinary object. */
+    private void checkSupervision(ImplementationSymbol child) {
+        if (child.isAbstract() || child.isActor()) return;
+        for (TraitSymbol trait : new LinkedHashSet<>(child.getAllTraits())) {
+            if (!trait.isSupervisor() && !trait.isRestartLimit()) continue;
+            error(child, child.getDefinition().getName(), "the trait `" + trait.getName() + "` only works for an actor, and `"
+                + child.getName() + "` is none", "add the trait `Actor` after `on`");
         }
     }
 

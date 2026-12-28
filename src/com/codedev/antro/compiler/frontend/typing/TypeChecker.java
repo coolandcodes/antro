@@ -74,6 +74,7 @@ public final class TypeChecker {
     private boolean insideDefer = false;
     private TypePiece useBlockType = null;
     private MatchResult matchResult = null;
+    private BasicTypeSymbol beingSettled; // @INFO: gets its type from the assignment that is checked now
     private TypePiece expectedType = null;
 
     // @INFO: Set inside an `impl`: the type of `self`, and the `impl` whose code this is
@@ -210,8 +211,8 @@ public final class TypeChecker {
                 enumeration.getName());
             case Trait trait -> {
                 String name = trait.getName().getImage();
-                boolean isActor = name.equals(TraitSymbol.ACTOR) && unit.getFileName().startsWith("<antro>/actors.module/");
-                define("." + name, new TraitSymbol(name, unit.getFileName(), isActor), trait.getName());
+                boolean fromActorsModule = unit.getFileName().startsWith("<antro>/actors.module/");
+                define("." + name, new TraitSymbol(name, unit.getFileName(), fromActorsModule), trait.getName());
             }
             case Implementation implementation -> define(
                 "." + implementation.getName().getImage(), new ImplementationSymbol(implementation, unit), implementation.getName()
@@ -808,7 +809,8 @@ public final class TypeChecker {
             BasicTypeSymbol symbol = new BasicTypeSymbol(
                 declarator.name(), type, isMutable, declarator.value() != null, currentFunction
             );
-            if (!isMutable) symbol.setConstantValue(constant);
+            /* @HINT: With a type like `.any`, the value alone doesn't tell which type is inside */
+            if (!isMutable && type != null && !type.isDynamic()) symbol.setConstantValue(constant);
             symbol.setVariant(variant);
             define(symbol.getName(), symbol, declarator.name());
             model.setDeclaration(declarator, symbol);
@@ -1158,7 +1160,12 @@ public final class TypeChecker {
             }
             model.setVariable(variable, found);
             model.setConstant(variable, found.getConstantValue());
-            return found.getType() == null ? TypePiece.UNKNOWN : found.getType();
+            if (found.getType() != null) return found.getType();
+            /* @HINT: The first assignment gives the variable its type; anything before that has nothing to go by */
+            if (found != beingSettled) {
+                error(name, "`" + name.getImage() + "` has no type yet", "give it a type or a value where it is declared");
+            }
+            return TypePiece.UNKNOWN;
         }
 
         if (symbol instanceof InvalidSymbol) return TypePiece.UNKNOWN;
@@ -1475,6 +1482,11 @@ public final class TypeChecker {
         return null;
     }
 
+    private boolean canBeTheSame(TypePiece trait, TypePiece value) {
+        return trait.getDeclaration() instanceof TraitSymbol wanted && trait.is(Kind.STRUCT) && value.is(Kind.STRUCT)
+            && value.getDeclaration() instanceof ImplementationSymbol implementation && implementation.findMissing(wanted) == null;
+    }
+
     private void checkComparable(Token at, Expr leftExpr, TypePiece left, Expr rightExpr, TypePiece right) {
         if (left.isUnknown() || right.isUnknown() || left.isDynamic() || right.isDynamic()) return;
 
@@ -1487,6 +1499,9 @@ public final class TypeChecker {
             return;
         }
         if (left.isSameApartFromNull(right)) return;
+
+        /* @HINT: The value behind a trait can be this very object */
+        if (canBeTheSame(left, right) || canBeTheSame(right, left)) return;
 
         /* @HINT: An enum item with a number can be compared with a number */
         if ((left.is(Kind.ENUM) && right.isInteger()) || (right.is(Kind.ENUM) && left.isInteger())) return;
@@ -1505,7 +1520,9 @@ public final class TypeChecker {
             && currentScope.resolve(variable.getIdentifier().getImage()) instanceof BasicTypeSymbol symbol
             && symbol.getType() == null ? symbol : null;
 
+        beingSettled = unsettled;
         TypePiece target = checkExpression(assignment.getLeft(), null);
+        beingSettled = null;
         checkTarget(assignment.getLeft(), operator);
 
         EnumVariant variant = assignment.getLeft() instanceof Variable variable && model.getVariable(variable) != null

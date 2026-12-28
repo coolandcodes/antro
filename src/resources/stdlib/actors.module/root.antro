@@ -12,7 +12,24 @@ package: "actors.module";
 # with the state that it had before the message.
 trait Actor { };
 
+# The actor that calls `spawn` is the parent of the new one. When an actor
+# panics too often it stops, together with every actor that it started, and its
+# parent is told. A parent that lists this trait can deal with that, for example 
+# by starting another one. Without it, or when `childFailed` panics, the 
+# problem counts as a panic of the parent itself.
+trait Supervisor {
+  childFailed (child .Actor, reason .Err) void
+};
+
+# How many panics an actor gets over: one more than `maxRestarts` within 
+# `withinSeconds` stops it. The runtime reads both once, after `init` and 
+# `entry`. Without this trait it is 3 within 5 seconds.
+trait RestartLimit {
+  maxRestarts .int,
+  withinSeconds .int
+};
+
 # The same as a parent, for implementations that already inherit from others.
 impl abstract BaseActor on Actor { };
 
-export { .Actor, .BaseActor };
+export { .Actor, .BaseActor, .Supervisor, .RestartLimit };

@@ -20,7 +20,7 @@ def: convertToFactor (c .bool, d .int) .int {
 
 def: factorUpBy2 (x .int) .int {
           
-    var y, g = true;
+    var y = 0, g = true;
           
     if(x > 0){
         y = (x / 2) * 4;

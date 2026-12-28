@@ -1,0 +1,64 @@
+require: "sys.module/io";
+require: "actors.module";
+require: "errors.module";
+
+# Counts and arenas of actors: state that goes back after a panic, replies, large values.
+
+struct Row { name .str, next &.Row, cells .str[] };
+
+impl Store on Actor, RestartLimit {
+  init ($name .str) void {
+    publ |> maxRestarts = 3;
+    publ |> withinSeconds = 60;
+    priv |> name = $name;
+    priv |> rows .Row[] = @{ Row[name = $name + 0, next = null, cells = @{ $name }] };
+    priv |> last .any = $name;
+  }
+  publ |> self&: add (row .Row, times .int) .int {
+    for (i in 0..times) { call: self:rows::push(Row[name = row:name + i, next = row, cells = row:cells]); }
+    self:last = row;
+    retn call: self:rows::length();
+  }
+  publ |> self&: FATAL_spoil (at .int) void {
+    # Everything here has to be undone
+    self:name = "spoiled" + at;
+    for (i in 0..300) { call: self:rows::push(Row[name = "bad" + i, next = self:rows[0], cells = @{ "bad" }]); }
+    self:rows[0]:name = "bad" + at;
+    self:rows[0]:cells[0] = "worse" + at;
+    self:rows[1] = self:rows[0];
+    self:last = self:rows[2];
+    call: self:rows::pop();
+    self:rows = @{ self:rows[1] };
+    var none .int[] = @{};
+    call: none::pop();
+  }
+  publ |> self&: describe (void) .str {
+    var last = self:last;
+    const what = match (last .any) { .Row => { retn last:name; }, _ => "text" };
+    retn self:name + " " + (call: self:rows::length()) + " " + self:rows[0]:name + " " + self:rows[0]:cells[0] + " " + self:rows[1]:name + " " + what;
+  }
+  publ |> self&: rowAt (position .int) .Row { retn self:rows[position]; }
+  publ |> self&: replace (void) void {
+    var one = Row[name = "one" + 1, next = null, cells = @{ "new" }];
+    self:rows[0] = one;
+  }
+  publ |> self&: shrink (void) .int { self:rows = call: self:rows::slice(0, 2); retn call: self:rows::length(); }
+};
+
+begin: (void)
+  const store = call: Store::spawn("store" + 1);
+  call: print(call: store::add(Row[name = "row", next = null, cells = @{ "c" + 1, "c" + 2 }], 200));
+  call: print(call: store::describe());
+  call: store::FATAL_spoil(7);
+  call: print(call: store::describe());
+  call: store::FATAL_spoil(8);
+  call: print(call: store::describe());
+  var kept .Row[] = @{};
+  for (i in 0..100) { call: kept::push(call: store::rowAt(i)); }
+  call: print(kept[99]:name + kept[99]:next:name + kept[0]:cells[0]);
+  call: print(call: store::shrink());
+  for (_i in 0..50) { call: store::add(kept[5], 40); call: store::shrink(); }
+  call: store::replace();
+  call: print(call: store::describe());
+  call: print(kept[5]:name);
+end;

@@ -17,6 +17,7 @@
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -29,69 +30,447 @@
    Memory
    ============================ */
 
-/*
- * @NOTE: Memory is handed out from chunks that are only freed when the program 
- * ends. 
- *
- * @TODO: Replace with reference counting once the compiler inserts the counts.
- */
-typedef struct Chunk {
-    struct Chunk *next;
-    size_t used;
-    size_t size;
-} Chunk;
+typedef enum Mode { OWN, ARRIVED, LARGE } Mode;
 
-#define CHUNK_HEADER ((sizeof(Chunk) + 15) & ~(size_t) 15)
-#define CHUNK_SIZE ((size_t) 64 * 1024)
+/* @INFO: Values stand one after the other in a chunk, right after this header. */
+struct AntroChunk {
+    AntroChunk *next;
+    AntroChunk **link;  /* what points here */
+    uint32_t used, space;
+    int32_t live;       /* how many values are used */
+    int32_t listed;     /* how many free places are in the lists of the arena */
+    uint8_t mode;
+    uint8_t sizeIndex;
+};
 
-static ANTRO_LOCAL Chunk *chunks = NULL;
+/* @INFO: What a free place holds. It has to leave its list when the chunk goes. */
+typedef struct Place {
+    struct Place *next;
+    struct Place **link;
+} Place;
+
+#define CHUNK_HEADER ((sizeof(AntroChunk) + 15) & ~(size_t) 15)
+#define CHUNK_SIZES 4
+#define SPARE_CHUNKS 64     /* @HINT: how many of each size a core keeps for later */
+#define MANY_ARRIVED 32
+#define KIND_FREE 15        /* what the header of a free place says */
+#define KIND_LISTED 14      /* the same for one that is in the lists of the arena */
+
+#ifdef ANTRO_CHECK_COUNTS
+#define SIZE_CLASSES 0 /* @HINT: let the memory checkers see every single value */
+#else
+#define SIZE_CLASSES 63
+#endif
+
+/* @HINT: An actor with little state gets by with little memory; one that needs more gets larger chunks */
+static const uint32_t chunkSizes[CHUNK_SIZES] = { 512, 2048, 8192, 32768 };
+
+static ANTRO_LOCAL AntroChunk *spareChunks[CHUNK_SIZES];
+static ANTRO_LOCAL int32_t spareCounts[CHUNK_SIZES];
+ANTRO_LOCAL AntroArena *antro_arena = NULL;
 
 void antro_out_of_memory(void) {
     fputs("fatal: out of memory\n", stderr);
     exit(3);
 }
 
-void *antro_alloc(int64_t requested) {
-    if (requested < 0 || (uint64_t) requested > SIZE_MAX / 4) antro_out_of_memory();
-    size_t size = ((size_t) requested + 15) & ~(size_t) 15;
-
-    if (chunks == NULL || chunks->size - chunks->used < size) {
-        size_t capacity = size > CHUNK_SIZE / 4 ? size : CHUNK_SIZE;
-        Chunk *chunk = calloc(1, CHUNK_HEADER + capacity);
-        if (chunk == NULL) antro_out_of_memory();
-        chunk->size = capacity;
-
-        /* @HINT: Keep the current chunk in front when a large block gets a chunk of its own */
-        if (chunks != NULL && capacity == size) {
-            chunk->used = size;
-            chunk->next = chunks->next;
-            chunks->next = chunk;
-            return (char *) chunk + CHUNK_HEADER;
-        }
-        chunk->next = chunks;
-        chunks = chunk;
-    }
-
-    void *memory = (char *) chunks + CHUNK_HEADER + chunks->used;
-    chunks->used += size;
-    return memory;
+static size_t space_of(int64_t size) {
+    if (size < (int64_t) sizeof(Place)) size = (int64_t) sizeof(Place); /* @HINT: there has to be room for it once the value is gone */
+    return (sizeof(AntroBlock) + (size_t) size + 15) & ~(size_t) 15;
 }
 
-/* Memory for a value that can change: everything but strings. */
-void *antro_alloc_block(int64_t size) {
-#if ANTRO_ACTORS
-    if (size < 0) antro_out_of_memory();
-    AntroBlock *block = antro_alloc(size + (int64_t) sizeof(AntroBlock));
-    block->size = size;
-    block->stamp = antro_message;
-    return block + 1;
-#else
-    return antro_alloc(size);
+static AntroChunk *chunk_of(AntroBlock *block) {
+    return (AntroChunk *) ((char *) block - (size_t) block->place * 16);
+}
+
+static AntroChunk *new_chunk(int sizeIndex, size_t needed) {
+    while (sizeIndex < CHUNK_SIZES - 1 && chunkSizes[sizeIndex] < CHUNK_HEADER + needed) sizeIndex++;
+    AntroChunk *chunk = spareChunks[sizeIndex];
+    if (chunk != NULL) {
+        spareChunks[sizeIndex] = chunk->next;
+        spareCounts[sizeIndex]--;
+    } else {
+        chunk = malloc(chunkSizes[sizeIndex]);
+        if (chunk == NULL) antro_out_of_memory();
+    }
+    chunk->next = NULL;
+    chunk->link = NULL;
+    chunk->used = CHUNK_HEADER;
+    chunk->space = chunkSizes[sizeIndex];
+    chunk->live = 0;
+    chunk->listed = 0;
+    chunk->sizeIndex = (uint8_t) sizeIndex;
+    return chunk;
+}
+
+static void free_chunk(AntroChunk *chunk) {
+    if (chunk->mode == LARGE || spareCounts[chunk->sizeIndex] >= SPARE_CHUNKS) {
+        free(chunk);
+        return;
+    }
+    chunk->next = spareChunks[chunk->sizeIndex];
+    spareChunks[chunk->sizeIndex] = chunk;
+    spareCounts[chunk->sizeIndex]++;
+}
+
+static void free_chunks(AntroChunk *chunk) {
+    while (chunk != NULL) {
+        AntroChunk *next = chunk->next;
+        free_chunk(chunk);
+        chunk = next;
+    }
+}
+
+static void add_chunk(AntroChunk **list, AntroChunk *chunk) {
+    chunk->next = *list;
+    chunk->link = list;
+    if (chunk->next != NULL) chunk->next->link = &chunk->next;
+    *list = chunk;
+}
+
+static void remove_chunk(AntroChunk *chunk) {
+    *chunk->link = chunk->next;
+    if (chunk->next != NULL) chunk->next->link = chunk->link;
+    if (chunk->mode == ARRIVED) antro_arena->arrived--;
+}
+
+/* Let the arena use a place again for a value of the same size. */
+static void add_place(AntroArena *arena, AntroChunk *chunk, AntroBlock *block) {
+    size_t sizeClass = space_of(block->size) / 16;
+    if (arena->places == NULL) {
+        arena->places = calloc(SIZE_CLASSES + 1, sizeof(void *));
+        if (arena->places == NULL) antro_out_of_memory();
+    }
+    Place *place = (Place *) (block + 1), **list = (Place **) &arena->places[sizeClass];
+    place->next = *list;
+    place->link = list;
+    if (place->next != NULL) place->next->link = &place->next;
+    *list = place;
+    arena->filled |= UINT64_C(1) << sizeClass;
+    chunk->listed++;
+}
+
+static void remove_place(AntroArena *arena, AntroChunk *chunk, AntroBlock *block) {
+    Place *place = (Place *) (block + 1);
+    *place->link = place->next;
+    if (place->next != NULL) place->next->link = place->link;
+    size_t sizeClass = space_of(block->size) / 16;
+    if (arena->places[sizeClass] == NULL) arena->filled &= ~(UINT64_C(1) << sizeClass);
+    chunk->listed--;
+}
+
+/* Nothing in a chunk is used any more. */
+static void empty_chunk(AntroArena *arena, AntroChunk *chunk) {
+    for (size_t place = CHUNK_HEADER; chunk->listed > 0;) {
+        AntroBlock *block = (AntroBlock *) ((char *) chunk + place);
+        place += space_of(block->size);
+        if (block->kind == KIND_LISTED) remove_place(arena, chunk, block);
+    }
+    if (chunk == arena->own) {
+        chunk->used = CHUNK_HEADER;
+        return;
+    }
+    remove_chunk(chunk);
+    free_chunk(chunk);
+}
+
+/* @HINT: Sizes are small and always a multiple of 16, so this is faster than a call of `memset` */
+static inline void clear_block(AntroBlock *block, size_t total) {
+    uint64_t *word = (uint64_t *) block, *end = (uint64_t *) ((char *) block + total);
+    do {
+        word[0] = 0;
+        word[1] = 0;
+#ifdef __clang__
+        __asm__ volatile("" : : "r"(word)); /* @HINT: or clang turns the loop into that call again */
 #endif
+        word += 2;
+    } while (word < end);
+}
+
+/* The next place in a chunk that has enough space left. */
+static AntroBlock *place_in(AntroChunk *chunk, size_t total) {
+    AntroBlock *block = (AntroBlock *) ((char *) chunk + chunk->used);
+    clear_block(block, total);
+    block->place = (uint16_t) (chunk->used / 16);
+    chunk->used += (uint32_t) total;
+    return block;
+}
+
+static AntroChunk *new_large(size_t total) {
+    AntroChunk *chunk = calloc(1, CHUNK_HEADER + total);
+    if (chunk == NULL) antro_out_of_memory();
+    chunk->mode = LARGE;
+    chunk->live = 1;
+    ((AntroBlock *) ((char *) chunk + CHUNK_HEADER))->place = CHUNK_HEADER / 16;
+    return chunk;
+}
+
+static void *finish_block(AntroBlock *block, int64_t size, int kind) {
+    block->size = size;
+    block->count = 1;
+    block->kind = (uint8_t) (kind & 15);
+#if ANTRO_ACTORS
+    block->stamp = antro_message;
+#endif
+    return block + 1;
+}
+
+/* Memory for a value, filled with zeros. The caller has the only reference to it. */
+void *antro_new(int64_t size, int kind) {
+    if (size < 0 || (uint64_t) size > SIZE_MAX / 4) antro_out_of_memory();
+    size_t total = space_of(size), sizeClass = total / 16;
+    AntroArena *arena = antro_arena;
+    AntroBlock *block;
+
+    if (sizeClass > SIZE_CLASSES) {
+        AntroChunk *chunk = new_large(total);
+        add_chunk(&arena->loose, chunk);
+        return finish_block((AntroBlock *) ((char *) chunk + CHUNK_HEADER), size, kind);
+    }
+    AntroChunk *chunk;
+    if (arena->filled >> sizeClass & 1) {
+        block = (AntroBlock *) arena->places[sizeClass] - 1;
+        chunk = chunk_of(block);
+        uint16_t place = block->place;
+        remove_place(arena, chunk, block);
+        clear_block(block, total);
+        block->place = place;
+    } else {
+        chunk = arena->own;
+        if (chunk == NULL || chunk->space - chunk->used < total) {
+            chunk = new_chunk(chunk == NULL ? 0 : chunk->sizeIndex + 1 < CHUNK_SIZES ? chunk->sizeIndex + 1 : CHUNK_SIZES - 1, total);
+            chunk->mode = OWN;
+            add_chunk(&arena->own, chunk);
+            /* @HINT: The one before stayed only because it was the newest */
+            if (chunk->next != NULL && chunk->next->live == 0) empty_chunk(arena, chunk->next);
+        }
+        block = place_in(chunk, total);
+    }
+    chunk->live++;
+    return finish_block(block, size, kind);
+}
+
+/* The same for a value that goes to another actor. Its memory goes along with the message. */
+void *antro_new_outgoing(int64_t size, int kind) {
+    size_t total = space_of(size);
+    AntroParcel *parcel = &antro_arena->outgoing;
+    AntroChunk *chunk = parcel->last;
+    AntroBlock *block;
+
+    if (total / 16 > SIZE_CLASSES) {
+        /* @HINT: In front, because the last one is the one that gets the next small value */
+        chunk = new_large(total);
+        chunk->next = parcel->first;
+        parcel->first = chunk;
+        if (parcel->last == NULL) parcel->last = chunk;
+        return finish_block((AntroBlock *) ((char *) chunk + CHUNK_HEADER), size, kind);
+    }
+    if (chunk == NULL || chunk->mode == LARGE || chunk->space - chunk->used < total) {
+        int isFirst = chunk == NULL || chunk->mode == LARGE;
+        AntroChunk *more = new_chunk(isFirst ? 0 : chunk->sizeIndex + 1 < CHUNK_SIZES ? chunk->sizeIndex + 1 : CHUNK_SIZES - 1, total);
+        more->mode = ARRIVED;
+        if (chunk == NULL) parcel->first = more; else chunk->next = more;
+        parcel->last = more;
+        chunk = more;
+    }
+    block = place_in(chunk, total);
+    chunk->live++;
+    return finish_block(block, size, kind);
+}
+
+/* Memory for a struct, an enum or an object. */
+void *antro_alloc_block(int64_t size) {
+    return antro_new(size, ANTRO_KIND_OBJECT);
+}
+
+void antro_free_block(AntroBlock *block) {
+#if ANTRO_ACTORS
+    if (block->shadow != NULL) antro_free_block(ANTRO_BLOCK(block->shadow));
+    if (block->marks != NULL) antro_free_block(ANTRO_BLOCK(block->marks));
+#endif
+    AntroChunk *chunk = chunk_of(block);
+    block->kind = KIND_FREE;
+    if (--chunk->live == 0) {
+        empty_chunk(antro_arena, chunk);
+    } else if (chunk->mode == OWN) {
+        block->kind = KIND_LISTED;
+        add_place(antro_arena, chunk, block);
+    }
+}
+
+/* The copies for a message are complete. */
+AntroParcel antro_seal(void) {
+    AntroParcel parcel = antro_arena->outgoing;
+    antro_arena->outgoing = (AntroParcel) { NULL, NULL };
+    return parcel;
+}
+
+/* What came with a message belongs to this arena now. */
+void antro_adopt(AntroParcel *parcel) {
+    if (antro_arena->arrived >= MANY_ARRIVED) antro_settle_arrived();
+    AntroChunk *chunk = parcel->first;
+    while (chunk != NULL) {
+        AntroChunk *next = chunk->next;
+        add_chunk(&antro_arena->loose, chunk);
+        if (chunk->mode == ARRIVED) antro_arena->arrived++;
+        chunk = next;
+    }
+    *parcel = (AntroParcel) { NULL, NULL };
+}
+
+/* 
+ * Something from a message is still used after it. Turn its chunk into one of
+ * the arena's own, so that the places around it can be used too.
+ */
+void antro_settle_arrived(void) {
+    AntroArena *arena = antro_arena;
+    for (AntroChunk *chunk = arena->loose, *next; chunk != NULL && arena->arrived > 0; chunk = next) {
+        next = chunk->next;
+        if (chunk->mode != ARRIVED) continue;
+        remove_chunk(chunk);
+        chunk->mode = OWN;
+        for (size_t place = CHUNK_HEADER; place < chunk->used;) {
+            AntroBlock *block = (AntroBlock *) ((char *) chunk + place);
+            place += space_of(block->size);
+            if (block->kind != KIND_FREE) continue;
+            block->kind = KIND_LISTED;
+            add_place(arena, chunk, block);
+        }
+        /* @HINT: The newest chunk stays in front, unless there is none */
+        add_chunk(arena->own == NULL ? &arena->own : &arena->own->next, chunk);
+    }
+}
+
+void antro_drop_parcel(AntroParcel *parcel) {
+    free_chunks(parcel->first);
+    *parcel = (AntroParcel) { NULL, NULL };
+}
+
+/* Free everything in the arena at once, without looking at the values. */
+void antro_drop_arena(void) {
+    AntroArena *arena = antro_arena;
+    free_chunks(arena->own);
+    free_chunks(arena->loose);
+    antro_drop_parcel(&arena->outgoing);
+    free(arena->places);
+    memset(arena, 0, sizeof(AntroArena));
+}
+
+/* The values of global constants stay until the program ends, and every core may read them, so nobody counts. */
+void antro_keep_constants(AntroArena *arena) {
+    for (int turn = 0; turn < 2; turn++) {
+        for (AntroChunk *chunk = turn == 0 ? arena->own : arena->loose; chunk != NULL; chunk = chunk->next) {
+            size_t place = CHUNK_HEADER;
+            do {
+                AntroBlock *block = (AntroBlock *) ((char *) chunk + place);
+                if (place < chunk->used || chunk->mode == LARGE) block->count = -1;
+                place += space_of(block->size);
+            } while (place < chunk->used);
+        }
+    }
+}
+
+#ifdef ANTRO_CHECK_COUNTS
+static void drop_reference(void *place, int isAny, void *data);
+
+/* Let go of what the program put into global constants, for the check at the end. */
+void antro_empty_constants(AntroArena *arena) {
+    for (AntroChunk *chunk = arena->loose; chunk != NULL; chunk = chunk->next) {
+        AntroBlock *block = (AntroBlock *) ((char *) chunk + CHUNK_HEADER);
+        antro_visit(block, (char *) (block + 1), 0, block->size, drop_reference, NULL);
+    }
+}
+#endif
+
+int64_t antro_count_values(const AntroArena *arena) {
+    int64_t total = 0;
+    for (const AntroChunk *chunk = arena->own; chunk != NULL; chunk = chunk->next) total += chunk->live;
+    for (const AntroChunk *chunk = arena->loose; chunk != NULL; chunk = chunk->next) total += chunk->live;
+    return total;
+}
+
+/* ============================
+   Reference counting
+   ============================ */
+
+/*
+ * Go to every place between `from` and `to` that can hold a reference. 
+ *
+ * content: the value itself, or the copy of it in the state cache.
+ */
+void antro_visit(const AntroBlock *block, char *content, int64_t from, int64_t to, AntroVisitor visit, void *data) {
+    switch (block->kind) {
+        case ANTRO_KIND_ARR: visit(content + offsetof(AntroArr, data), 0, data); break;
+        case ANTRO_KIND_ERR:
+            visit(content + offsetof(AntroErr, message), 0, data);
+            visit(content + offsetof(AntroErr, cause), 0, data);
+            visit(content + offsetof(AntroErr, note), 0, data);
+            break;
+        case ANTRO_KIND_ELEMENTS: {
+            int isAny = block->elementTag == -1;
+            if (!isAny && block->elementTag < ANTRO_TAG_STR) break;
+            int64_t size = isAny ? (int64_t) sizeof(AntroAny) : (int64_t) sizeof(void *);
+            for (int64_t place = from; place + size <= to; place += size) visit(content + place, isAny, data);
+            break;
+        }
+        case ANTRO_KIND_OBJECT: {
+            const AntroType *type = ((const AntroObject *) (block + 1))->type;
+            for (int32_t index = 0; type != NULL && index < type->fieldCount; index++) {
+                const AntroField *field = &type->fields[index];
+                if (field->offset >= from && field->offset < to) visit(content + field->offset, field->tag == -1, data);
+            }
+            break;
+        }
+        default: break;
+    }
+}
+
+/* @HINT: A list, because a long chain of values would use up the stack */
+static ANTRO_LOCAL void **unused = NULL;
+static ANTRO_LOCAL size_t unusedCount = 0, unusedSpace = 0;
+static ANTRO_LOCAL int isDestroying = 0;
+
+static void add_unused(void *value) {
+    if (unusedCount == unusedSpace) {
+        unusedSpace = unusedSpace == 0 ? 64 : unusedSpace * 2;
+        unused = realloc(unused, unusedSpace * sizeof(void *));
+        if (unused == NULL) antro_out_of_memory();
+    }
+    unused[unusedCount++] = value;
+}
+
+static void drop_reference(void *place, int isAny, void *data) {
+    (void) data;
+    antro_release(antro_reference(place, isAny));
+}
+
+/* The last reference to a value is gone: free it, and everything that only it used. */
+void antro_destroy(void *value) {
+#if ANTRO_ACTORS
+    if (antro_doom(ANTRO_BLOCK(value))) return;
+#endif
+    AntroBlock *first = ANTRO_BLOCK(value);
+    int isAlone = first->kind == ANTRO_KIND_STR || (first->kind == ANTRO_KIND_OBJECT && ((AntroObject *) value)->type != NULL
+        && ((AntroObject *) value)->type->fieldCount == 0);
+    if (isAlone) { /* @HINT: it refers to nothing else */
+        antro_free_block(ANTRO_BLOCK(value));
+        return;
+    }
+    add_unused(value);
+    if (isDestroying) return;
+
+    isDestroying = 1;
+    while (unusedCount > 0) {
+        void *next = unused[--unusedCount];
+        AntroBlock *block = ANTRO_BLOCK(next);
+        antro_visit(block, next, 0, block->size, drop_reference, NULL);
+        antro_free_block(block);
+    }
+    isDestroying = 0;
 }
 
 static AntroStr *str_alloc(int64_t length) {
-    AntroStr *text = antro_alloc((int64_t) sizeof(AntroStr) + length + 1);
+    AntroStr *text = antro_new((int64_t) sizeof(AntroStr) + length + 1, ANTRO_KIND_STR);
     text->length = length;
     return text;
 }
@@ -100,6 +479,10 @@ static AntroStr *str_from(const char *data, int64_t length) {
     AntroStr *text = str_alloc(length);
     if (length > 0) memcpy(text->data, data, (size_t) length);
     return text;
+}
+
+AntroStr *antro_str_new(const char *data, int64_t length) {
+    return str_from(data, length);
 }
 
 static AntroStr *str_format(const char *format, ...) {
@@ -129,24 +512,45 @@ void antro_start(int32_t argc, char **argv) {
     argumentValues = argv;
 }
 
+/* Give back what a core kept for later. */
+void antro_leave_core(void) {
+    for (int index = 0; index < CHUNK_SIZES; index++) {
+        while (spareChunks[index] != NULL) {
+            AntroChunk *next = spareChunks[index]->next;
+            free(spareChunks[index]);
+            spareChunks[index] = next;
+        }
+        spareCounts[index] = 0;
+    }
+    free(unused);
+    unused = NULL;
+    unusedSpace = 0;
+}
+
 void antro_stop(void) {
     fflush(stdout);
-#if !ANTRO_ACTORS
-    while (chunks != NULL) {
-        Chunk *next = chunks->next;
-        free(chunks);
-        chunks = next;
-    }
-#endif
+    antro_leave_core();
 }
 
 #if !ANTRO_ACTORS
 
 /* Run a program: give the global constants their value, and then run `begin`. */
 int32_t antro_run(void (*setUp)(void), int32_t (*begin)(void)) {
+    static AntroArena constantArena, mainArena;
+    antro_arena = &constantArena;
     setUp();
+    antro_keep_constants(antro_arena);
     AntroErr *panic = antro_take_panic();
+    if (panic == NULL) antro_arena = &mainArena;
     int32_t code = panic != NULL ? antro_report(panic, NULL) : begin();
+#ifdef ANTRO_CHECK_COUNTS
+    antro_empty_constants(&constantArena);
+    int64_t left = antro_count_values(antro_arena);
+    if (panic == NULL && left != 0) fprintf(stderr, "check: %" PRId64 " values are left\n", left);
+#endif
+    antro_drop_arena();
+    antro_arena = &constantArena;
+    antro_drop_arena();
     antro_stop();
     return code;
 }
@@ -168,30 +572,41 @@ ANTRO_LOCAL AntroErr *antro_panicking = NULL;
 ANTRO_LOCAL uint64_t antro_message = 0;
 ANTRO_LOCAL int32_t antro_budget = 0;
 
-AntroErr *antro_error_new(const AntroStr *message) {
-    AntroErr *error = antro_alloc_block(sizeof(AntroErr));
-    error->message = (AntroStr *) message;
+/* @HINT: Takes over the message, unlike `antro_error_new` */
+static AntroErr *error_text(AntroStr *message) {
+    AntroErr *error = antro_new(sizeof(AntroErr), ANTRO_KIND_ERR);
+    error->message = message;
     return error;
 }
 
-static AntroErr *error_text(AntroStr *message) {
-    return antro_error_new(message);
+AntroErr *antro_error_new(const AntroStr *message) {
+    antro_retain(message);
+    return error_text((AntroStr *) message);
 }
 
 /* Mark an error as ejected and link the error that led to it. */
 void antro_eject(AntroErr *error, AntroErr *cause, AntroStr *note) {
     ANTRO_TOUCH(error, 0, sizeof(AntroErr));
     error->ejected = 1;
-    if (note != NULL) error->note = note;
+    if (note != NULL) {
+        antro_retain(note);
+        antro_release(error->note);
+        error->note = note;
+    }
 
     /* @HINT: Ejecting an error that is already part of the chain must not turn the chain into a loop */
     for (AntroErr *link = cause; link != NULL; link = link->cause) {
         if (link == error) return;
     }
-    if (cause != NULL) error->cause = cause;
+    if (cause != NULL) {
+        antro_retain(cause);
+        antro_release(error->cause);
+        error->cause = cause;
+    }
 }
 
 void antro_panic(AntroErr *error) {
+    antro_release(antro_panicking);
     antro_panicking = error;
 }
 
@@ -234,6 +649,7 @@ int32_t antro_report(AntroErr *panic, AntroErr *error) {
 }
 
 AntroStr *antro_err_message(const AntroErr *error) {
+    antro_retain(error->message);
     return error->message;
 }
 
@@ -243,7 +659,7 @@ int32_t antro_err_is_ejected(const AntroErr *error) {
 
 /* The message of the error that led to this one; the text is empty when there is none. */
 AntroStr *antro_err_cause(const AntroErr *error) {
-    return error->cause != NULL ? error->cause->message : str_from("", 0);
+    return error->cause != NULL ? antro_err_message(error->cause) : str_from("", 0);
 }
 
 AntroArr *antro_err_unwrap(AntroErr *error) {
@@ -253,6 +669,7 @@ AntroArr *antro_err_unwrap(AntroErr *error) {
     AntroArr *chain = antro_arr_new(sizeof(AntroErr *), ANTRO_TAG_ERR, -1, length);
     int64_t position = 0;
     for (AntroErr *link = error; link != NULL; link = link->cause) {
+        antro_retain(link);
         ((AntroErr **) chain->data)[position++] = link;
     }
     return chain;
@@ -325,7 +742,10 @@ AntroStr *antro_to_str(const AntroAny *value) {
             return str_from(text, (int64_t) strlen(text));
         }
         case ANTRO_TAG_DOUBLE: return double_to_str(any_double(value));
-        case ANTRO_TAG_STR: return value->bits == 0 ? str_from("null", 4) : (AntroStr *) (intptr_t) value->bits;
+        case ANTRO_TAG_STR:
+            if (value->bits == 0) return str_from("null", 4);
+            antro_retain((AntroStr *) (intptr_t) value->bits);
+            return (AntroStr *) (intptr_t) value->bits;
         case ANTRO_TAG_ARR: return arr_to_str((const AntroArr *) (intptr_t) value->bits);
         case ANTRO_TAG_STRUCT: {
             const AntroObject *object = (const AntroObject *) (intptr_t) value->bits;
@@ -335,7 +755,7 @@ AntroStr *antro_to_str(const AntroAny *value) {
             const AntroEnum *item = (const AntroEnum *) (intptr_t) value->bits;
             return item == NULL ? str_from("null", 4) : str_format("%s:%s", item->type->name->data, item->itemName->data);
         }
-        case ANTRO_TAG_ERR: return value->bits == 0 ? str_from("null", 4) : ((const AntroErr *) (intptr_t) value->bits)->message;
+        case ANTRO_TAG_ERR: return value->bits == 0 ? str_from("null", 4) : antro_err_message((const AntroErr *) (intptr_t) value->bits);
         default: return str_format("%" PRId64, value->bits);
     }
 }
@@ -422,7 +842,10 @@ void antro_any_binary(AntroAny *out, const AntroAny *left, const AntroAny *right
 
     if (operator == '+' && (left->tag == ANTRO_TAG_STR || right->tag == ANTRO_TAG_STR)) {
         out->tag = ANTRO_TAG_STR;
-        out->bits = (int64_t) (intptr_t) antro_str_concat(antro_to_str(left), antro_to_str(right));
+        AntroStr *a = antro_to_str(left), *b = antro_to_str(right);
+        out->bits = (int64_t) (intptr_t) antro_str_concat(a, b);
+        antro_release(a);
+        antro_release(b);
         return;
     }
     if (!is_number(left->tag) || !is_number(right->tag)) {
@@ -499,7 +922,9 @@ int64_t antro_any_to_integer(const AntroAny *value, int32_t tag) {
         default: fits = !huge; break;
     }
     if (!fits) {
-        antro_panic(error_text(str_format("%s does not fit in .%s", antro_to_str(value)->data, tag_name(tag))));
+        AntroStr *text = antro_to_str(value);
+        antro_panic(error_text(str_format("%s does not fit in .%s", text->data, tag_name(tag))));
+        antro_release(text);
         return 0;
     }
     return number;
@@ -554,15 +979,48 @@ void antro_any_require(const AntroAny *value, int32_t kind) {
    Arrays
    ============================ */
 
+/* @HINT: Places without an element are always zero, so all of them can be visited */
+static char *new_elements(int64_t capacity, int32_t elementSize, int32_t elementTag) {
+    if (capacity > INT64_MAX / 32) antro_out_of_memory();
+    char *data = antro_new(capacity * elementSize, ANTRO_KIND_ELEMENTS);
+    ANTRO_BLOCK(data)->elementTag = (int8_t) elementTag;
+    return data;
+}
+
+static void add_reference(void *place, int isAny, void *data) {
+    (void) data;
+    antro_retain(antro_reference(place, isAny));
+}
+
 AntroArr *antro_arr_new(int32_t elementSize, int32_t elementTag, int64_t maximum, int64_t length) {
-    AntroArr *array = antro_alloc_block(sizeof(AntroArr));
+    AntroArr *array = antro_new(sizeof(AntroArr), ANTRO_KIND_ARR);
     array->elementSize = elementSize;
     array->elementTag = elementTag;
     array->maximum = maximum;
     array->length = length;
     array->capacity = length;
-    array->data = antro_alloc_block(length * elementSize);
+    array->data = new_elements(length, elementSize, elementTag);
     return array;
+}
+
+/* Give an array more room. The old elements stay as they are when an actor may have to go back to them. */
+static void grow(AntroArr *array) {
+    int64_t capacity = array->capacity < 4 ? 8 : array->capacity * 2;
+    char *old = array->data;
+    char *data = new_elements(capacity, array->elementSize, array->elementTag);
+    int64_t length = array->length * array->elementSize;
+    memcpy(data, old, (size_t) length);
+    array->data = data;
+    array->capacity = capacity;
+
+#if ANTRO_ACTORS
+    if (antro_doom(ANTRO_BLOCK(old))) {
+        ANTRO_BLOCK(old)->count = 0;
+        antro_visit(ANTRO_BLOCK(data), data, 0, length, add_reference, NULL);
+        return;
+    }
+#endif
+    antro_free_block(ANTRO_BLOCK(old)); /* @HINT: the references moved, so do not count them */
 }
 
 void *antro_arr_at(AntroArr *array, int64_t position, const char *where) {
@@ -582,32 +1040,32 @@ void *antro_arr_write(AntroArr *array, int64_t position, const char *where) {
     return address;
 }
 
+/* Add an element, which then belongs to the array. */
 void antro_arr_push(AntroArr *array, const void *element) {
     if (array->maximum >= 0 && array->length >= array->maximum) {
         antro_panic(error_text(str_format("the array is full; it can hold %" PRId64, array->maximum)));
+        if (array->elementTag == -1 || array->elementTag >= ANTRO_TAG_STR) drop_reference((void *) element, array->elementTag == -1, NULL);
         return;
     }
     ANTRO_TOUCH(array, 0, sizeof(AntroArr));
-    if (array->length == array->capacity) {
-        int64_t capacity = array->capacity < 4 ? 8 : array->capacity * 2;
-        char *data = antro_alloc_block(capacity * array->elementSize);
-        if (array->length > 0) memcpy(data, array->data, (size_t) (array->length * array->elementSize));
-        array->data = data;
-        array->capacity = capacity;
-    }
+    if (array->length == array->capacity) grow(array);
     ANTRO_TOUCH(array->data, array->length * array->elementSize, array->elementSize);
     memcpy(array->data + array->length * array->elementSize, element, (size_t) array->elementSize);
     array->length++;
 }
 
-void *antro_arr_pop(AntroArr *array) {
+/* Take the last element out and put it in `out`, where it belongs to the caller. */
+void antro_arr_pop(AntroArr *array, void *out) {
     if (array->length == 0) {
         antro_panic_text("cannot pop from an empty array");
-        return NULL;
+        return;
     }
     ANTRO_TOUCH(array, 0, sizeof(AntroArr));
     array->length--;
-    return array->data + array->length * array->elementSize;
+    char *place = array->data + array->length * array->elementSize;
+    ANTRO_TOUCH(array->data, array->length * array->elementSize, array->elementSize);
+    memcpy(out, place, (size_t) array->elementSize);
+    memset(place, 0, (size_t) array->elementSize);
 }
 
 int32_t antro_arr_length(const AntroArr *array) {
@@ -622,7 +1080,9 @@ AntroArr *antro_arr_slice(const AntroArr *array, int32_t start, int32_t end) {
         return NULL;
     }
     AntroArr *slice = antro_arr_new(array->elementSize, array->elementTag, array->maximum, end - start);
-    if (end > start) memcpy(slice->data, array->data + (int64_t) start * array->elementSize, (size_t) ((int64_t) (end - start) * array->elementSize));
+    int64_t length = (int64_t) (end - start) * array->elementSize;
+    if (length > 0) memcpy(slice->data, array->data + (int64_t) start * array->elementSize, (size_t) length);
+    antro_visit(ANTRO_BLOCK(slice->data), slice->data, 0, length, add_reference, NULL);
     return slice;
 }
 
@@ -723,6 +1183,7 @@ static AntroStr *join(const AntroArr *array, const AntroStr *separator, const ch
         }
         memcpy(end, parts[position]->data, (size_t) parts[position]->length);
         end += parts[position]->length;
+        antro_release(parts[position]);
     }
     memcpy(end, close, strlen(close));
     free(parts);
@@ -735,7 +1196,10 @@ AntroStr *antro_arr_join(const AntroArr *array, const AntroStr *separator) {
 
 static AntroStr *arr_to_str(const AntroArr *array) {
     if (array == NULL) return str_from("null", 4);
-    return join(array, str_from(", ", 2), "@{", "}");
+    AntroStr *separator = str_from(", ", 2);
+    AntroStr *text = join(array, separator, "@{", "}");
+    antro_release(separator);
+    return text;
 }
 
 /* ============================
@@ -755,25 +1219,29 @@ static void write_str(FILE *stream, const AntroStr *text) {
 }
 
 void antro_print(const AntroAny *value) {
-    const AntroStr *text = antro_to_str(value);
+    AntroStr *text = antro_to_str(value);
     LOCK_FILE(stdout); /* @HINT: keep the lines of different cores apart */
     write_str(stdout, text);
     fputc('\n', stdout);
     UNLOCK_FILE(stdout);
+    antro_release(text);
 }
 
 void antro_print_inline(const AntroAny *value) {
-    write_str(stdout, antro_to_str(value));
+    AntroStr *text = antro_to_str(value);
+    write_str(stdout, text);
     fflush(stdout);
+    antro_release(text);
 }
 
 void antro_print_error(const AntroAny *value) {
     fflush(stdout);
-    const AntroStr *text = antro_to_str(value);
+    AntroStr *text = antro_to_str(value);
     LOCK_FILE(stderr);
     write_str(stderr, text);
     fputc('\n', stderr);
     UNLOCK_FILE(stderr);
+    antro_release(text);
 }
 
 static AntroStr *read_stream(FILE *stream, int stopAtLineEnd) {
@@ -818,7 +1286,11 @@ static AntroStr *read_file(const AntroStr *path, AntroErr **error) {
     if (file == NULL) return NULL;
     AntroStr *text = read_stream(file, 0);
     /* @HINT: Opening a folder can succeed; reading it is what fails */
-    if (ferror(file)) *error = error_text(str_format("cannot read '%s': %s", path->data, strerror(errno)));
+    if (ferror(file)) {
+        *error = error_text(str_format("cannot read '%s': %s", path->data, strerror(errno)));
+        antro_release(text);
+        text = NULL;
+    }
     fclose(file);
     return text;
 }
@@ -921,6 +1393,7 @@ void antro_is_type(const AntroAny *value, const AntroStr *wanted, AntroErr **err
         || (strcmp(name, "array") == 0 && value->tag == ANTRO_TAG_ARR)
         || (strcmp(name, "null") == 0 && strcmp(actual->data, "nil") == 0);
     if (!matches) *error = error_text(str_format("expected %s but found %s", name, actual->data));
+    antro_release(actual);
 }
 
 void antro_assert_true(int32_t condition, const AntroStr *message, AntroErr **error) {
@@ -929,7 +1402,10 @@ void antro_assert_true(int32_t condition, const AntroStr *message, AntroErr **er
 
 void antro_assert_equal(const AntroAny *actual, const AntroAny *expected, AntroErr **error) {
     if (!antro_any_equal(actual, expected, 0)) {
-        *error = error_text(str_format("expected %s but found %s", antro_to_str(expected)->data, antro_to_str(actual)->data));
+        AntroStr *wanted = antro_to_str(expected), *found = antro_to_str(actual);
+        *error = error_text(str_format("expected %s but found %s", wanted->data, found->data));
+        antro_release(wanted);
+        antro_release(found);
     }
 }
 
@@ -944,7 +1420,7 @@ int32_t antro_str_length(const AntroStr *text) {
 AntroStr *antro_str_slice(const AntroStr *text, int32_t start, int32_t end) {
     if (start < 0 || end < start || end > text->length) {
         antro_panic(error_text(str_format("slice %d to %d is outside a string of %" PRId64, start, end, text->length)));
-        return str_from("", 0);
+        return NULL;
     }
     return str_from(text->data + start, end - start);
 }
@@ -1005,8 +1481,14 @@ AntroArr *antro_str_split(const AntroStr *text, const AntroStr *separator) {
 }
 
 AntroStr *antro_str_replace(const AntroStr *text, const AntroStr *part, const AntroStr *replacement) {
-    if (part->length == 0) return (AntroStr *) text;
-    return antro_arr_join(antro_str_split(text, part), replacement);
+    if (part->length == 0) {
+        antro_retain(text);
+        return (AntroStr *) text;
+    }
+    AntroArr *parts = antro_str_split(text, part);
+    AntroStr *result = antro_arr_join(parts, replacement);
+    antro_release(parts);
+    return result;
 }
 
 static int is_space(char letter) {
@@ -1118,7 +1600,9 @@ int32_t antro_random_int(int32_t low, int32_t high) {
 
 int32_t antro_to_int(double number, AntroErr **error) {
     if (!(number > -2147483649.0 && number < 2147483648.0)) {
-        *error = error_text(str_format("%s does not fit in .int", double_to_str(number)->data));
+        AntroStr *text = double_to_str(number);
+        *error = error_text(str_format("%s does not fit in .int", text->data));
+        antro_release(text);
         return 0;
     }
     return (int32_t) number;
@@ -1126,7 +1610,9 @@ int32_t antro_to_int(double number, AntroErr **error) {
 
 int64_t antro_to_long(double number, AntroErr **error) {
     if (!(number >= -9223372036854775808.0 && number < 9223372036854775808.0)) {
-        *error = error_text(str_format("%s does not fit in .long", double_to_str(number)->data));
+        AntroStr *text = double_to_str(number);
+        *error = error_text(str_format("%s does not fit in .long", text->data));
+        antro_release(text);
         return 0;
     }
     return (int64_t) number;

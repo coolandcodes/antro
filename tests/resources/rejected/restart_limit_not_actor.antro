@@ -1,0 +1,9 @@
+# mode: dev
+# expect: the trait `RestartLimit` only works for an actor, and `Often` is none
+require: "actors.module";
+impl Often on RestartLimit {
+  init (void) void { publ |> maxRestarts = 1; publ |> withinSeconds = 1; }
+};
+begin: (void)
+  const often = call: Often::new();
+end;

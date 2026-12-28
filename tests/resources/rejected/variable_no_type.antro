@@ -1,0 +1,8 @@
+# mode: dev
+# expect: `later` has no type yet
+require: "sys.module/io";
+begin: (void)
+  var later;
+  call: print(later);
+  later = 1;
+end;

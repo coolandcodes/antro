@@ -119,6 +119,20 @@ public sealed interface Instruction {
         public boolean isPure() { return false; }
     }
 
+    /** One more reference to a value; nothing for null and for what is part of the program. */
+    record Retain(Value value) implements Instruction {
+        public List<Value> operands() { return List.of(value); }
+        public Instruction with(Value.Temp result, List<Value> o) { return new Retain(o.get(0)); }
+        public boolean isPure() { return false; }
+    }
+
+    /** One reference less. The value is freed when it was the last one. */
+    record Release(Value value) implements Instruction {
+        public List<Value> operands() { return List.of(value); }
+        public Instruction with(Value.Temp result, List<Value> o) { return new Release(o.get(0)); }
+        public boolean isPure() { return false; }
+    }
+
     /** A place where a fibre that used up its budget lets others run. */
     record YieldPoint() implements Instruction {
         public List<Value> operands() { return List.of(); }

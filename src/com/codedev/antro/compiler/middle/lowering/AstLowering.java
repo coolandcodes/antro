@@ -62,6 +62,17 @@ import com.codedev.antro.compiler.middle.mir.Value;
  * together with an error pointer, which is null when all went well. A panic is 
  * a pointer in the runtime that is checked after every call that can start 
  * one; when it is set, the function runs its `defer` blocks and returns.
+ *
+ * @INFO: How memory is counted. Everything behind a pointer has a count of the
+ * references to it, and is freed when the last one goes away:
+ *   - a variable owns what it holds, and so do fields and the elements of arrays
+ *   - what a function returns belongs to the caller; what it gets as an 
+ *     argument still belongs to the caller too
+ *   - every other new value belongs to a slot of its own, until the end of the 
+ *     statement or until something else takes it over (`take`)
+ * A slot that owns nothing is null. That makes every early way out simple: the 
+ * exit block releases all slots, and the optimizer drops those that are known 
+ * to be null there.
  */
 public final class AstLowering {
 
@@ -96,6 +107,15 @@ public final class AstLowering {
         private BasicBlock deferUnwindBlock;
         private Set<BasicTypeSymbol> declaredInDefer = null;
 
+        // @INFO: The slots that own a value: all of them, and those of each block and statement that is open
+        private final List<Value.Slot> owners = new ArrayList<>();
+        private final List<Scope> scopes = new ArrayList<>();
+        private final Map<Value, Value.Slot> pooled = new HashMap<>();   // @INFO: new values and their owners
+        private final Map<Value, Value> origins = new HashMap<>();       // @INFO: the same reference as another type
+        private final Set<Value.Slot> captured = Collections.newSetFromMap(new IdentityHashMap<>());
+        private Set<BasicTypeSymbol> borrowed = Set.of();                // @INFO: parameters that never change
+        private Set<BasicTypeSymbol> changing = Set.of();                // @INFO: variables that this statement changes
+
         private int regions = 0;
         private final List<PendingDefer> defers = new ArrayList<>();
         private final Deque<JumpTarget> breakTargets = new ArrayDeque<>();
@@ -113,10 +133,14 @@ public final class AstLowering {
     /** A `defer` block, and the flag that tells whether the program came past it. */
     private record PendingDefer(Defer statement, Value.Slot flag) {}
 
-    private record JumpTarget(BasicBlock block, int regions) {}
+    /** The owners that end with a block, or with a statement. */
+    private record Scope(boolean isBlock, List<Value.Slot> owners) {}
+
+    /** @param scopes how many scopes stay open after the jump. */
+    private record JumpTarget(BasicBlock block, int regions, int scopes) {}
 
     /** Where the `retn` of a `match` item or a `use` block puts its value. The slot is null without a value. */
-    private record ValueTarget(Value.Slot slot, TypePiece type, BasicBlock end, int regions) {}
+    private record ValueTarget(Value.Slot slot, TypePiece type, BasicBlock end, int regions, int scopes) {}
 
     /** A value with its type. The value is null when the constant is set. */
     private record Operand(Value value, TypePiece type, Object constant) {}
@@ -193,7 +217,8 @@ public final class AstLowering {
                 if (!(definition instanceof VariableDeclaration declaration)) continue;
                 for (Declarator declarator : declaration.getDeclarators()) {
                     BasicTypeSymbol symbol = model.getDeclaration(declarator);
-                    store(emitAs(declarator.value(), symbol.getType()), places.get(symbol));
+                    Value value = take(emitAs(declarator.value(), symbol.getType()), symbol.getType());
+                    store(value, places.get(symbol));
                 }
             }
         }
@@ -239,12 +264,21 @@ public final class AstLowering {
                 store(function.getParameters().get(0), newSlot(self));
                 first = 1;
             }
+            Set<BasicTypeSymbol> changed = changedIn(body.function().getBody());
             List<Parameter> parameters = body.function().getParameters();
             for (int index = 0; index < parameters.size(); index++) {
                 BasicTypeSymbol parameter = model.getDeclaration(parameters.get(index));
                 Value.Temp value = function.getParameters().get(first + index);
                 markNeverNull(value, parameter.getType());
-                store(value, newSlot(parameter));
+                /* @HINT: The caller keeps the argument alive, so only count it when the function changes the variable */
+                if (isManaged(parameter.getType()) && changed.contains(parameter)) {
+                    Value.Slot slot = own(newSlot(parameter));
+                    emit(new Instruction.Retain(value));
+                    store(value, slot);
+                } else {
+                    current.borrowed.add(parameter);
+                    store(value, newSlot(parameter));
+                }
             }
             lowerStatements(body.function().getBody());
             endBody(body.function().getName());
@@ -271,6 +305,8 @@ public final class AstLowering {
     private void startFunction(SemanticModel.FunctionBody body, MirFunction function, boolean isMain) {
         module.add(function);
         current = new FunctionState(body, function, isMain);
+        current.borrowed = Collections.newSetFromMap(new IdentityHashMap<>());
+        current.scopes.add(new Scope(true, new ArrayList<>()));
         current.block = newBlock("entry");
         current.exitBlock = newBlock("exit");
 
@@ -293,12 +329,17 @@ public final class AstLowering {
         }
         for (int index = current.defers.size() - 1; index >= 0; index--) lowerPendingDefer(current.defers.get(index));
 
+        /* @HINT: Whatever is still owned here is no longer needed, whichever way the program came */
+        for (int index = current.owners.size() - 1; index >= 0; index--) emit(new Instruction.Release(load(current.owners.get(index))));
+
         Value panic = load(current.panicSlot);
         Value error = load(current.errorSlot);
         TypePiece result = current.body.symbol().getReturnType();
 
         if (current.isMain) {
             Value code = callRuntime("antro_report", MirType.I32, panic, error);
+            emit(new Instruction.Release(panic));
+            emit(new Instruction.Release(error));
             if (current.resultSlot != null) {
                 code = select(compare(CompareOperator.EQ, code, int32(0)), load(current.resultSlot), code);
             }
@@ -308,9 +349,16 @@ public final class AstLowering {
             BasicBlock leave = newBlock("leave");
             branch(isNull(panic), leave, passOn);
             enter(passOn);
+            if (isManaged(result)) {
+                emit(new Instruction.Release(load(current.resultSlot)));
+                store(zero(mirType(result)), current.resultSlot);
+            }
+            emit(new Instruction.Release(error));
+            store(zero(MirType.POINTER), current.errorSlot);
             callRuntime("antro_panic_again", MirType.VOID, panic);
             jumpTo(leave);
             enter(leave);
+            error = load(current.errorSlot);
 
             boolean ejects = current.body.symbol().canEject();
             if (result.is(Kind.VOID)) {
@@ -349,7 +397,7 @@ public final class AstLowering {
 
         /* @HINT: A panic inside a `defer` block takes the place of the one before it */
         enter(unwind);
-        store(callRuntime("antro_take_panic", MirType.POINTER), current.panicSlot);
+        assign(callRuntime("antro_take_panic", MirType.POINTER), current.panicSlot, null);
         jumpTo(next);
         enter(next);
     }
@@ -388,6 +436,7 @@ public final class AstLowering {
     private void lowerStatements(Block block) {
         List<MirFunction.Position> sequence = new ArrayList<>();
         current.function.getSequences().add(sequence);
+        current.scopes.add(new Scope(true, new ArrayList<>()));
 
         for (Stmt statement : block.getStatements()) {
             /* @HINT: Lower code that nothing leads to as well, so that the flow analysis can point it out */
@@ -395,8 +444,14 @@ public final class AstLowering {
             boolean runs = !(statement instanceof Function || statement instanceof Struct
                 || statement instanceof Enumeration || statement instanceof Trait);
             if (runs) sequence.add(new MirFunction.Position(current.block, statement.getAnchor()));
+            Set<BasicTypeSymbol> outer = current.changing;
+            current.changing = changedBy(statement);
+            current.scopes.add(new Scope(false, new ArrayList<>()));
             lowerStatement(statement);
+            closeScope();
+            current.changing = outer;
         }
+        closeScope();
     }
 
     private void lowerStatement(Stmt statement) {
@@ -410,14 +465,19 @@ public final class AstLowering {
                     }
                     Value.Slot slot = newSlot(symbol);
                     if (current.declaredInDefer != null) current.declaredInDefer.add(symbol);
-                    if (declarator.value() != null) {
+                    if (isManaged(symbol.getType())) {
+                        ownInBlock(slot);
+                        Value value = declarator.value() == null ? zero(slot.content())
+                            : take(emitAs(declarator.value(), symbol.getType()), symbol.getType());
+                        /* @HINT: In a loop, the variable can still have the value of the turn before */
+                        assign(value, slot, null);
+                    } else if (declarator.value() != null) {
                         store(emitAs(declarator.value(), symbol.getType()), slot);
-                    } else {
-                        emit(new Instruction.Declare(slot));
                     }
+                    if (declarator.value() == null) emit(new Instruction.Declare(slot));
                 }
             }
-            case ExpressionSet set -> set.getExpressions().forEach(this::emit);
+            case ExpressionSet set -> set.getExpressions().forEach(this::emitUnused);
             case FieldDefinition field -> {
                 Slot slot = model.getSlot(field);
                 TypePiece type = slot.owner().getFields().get(slot.name()).type();
@@ -426,7 +486,8 @@ public final class AstLowering {
                 Value object = load(places.get(self));
                 emit(new Instruction.Mark("set " + slot.name(), field.getName()));
                 emit(new Instruction.Barrier(object));
-                store(value, fieldAddress((ImplementationSymbol) self.getType().getDeclaration(), object, slot));
+                Value address = fieldAddress((ImplementationSymbol) self.getType().getDeclaration(), object, slot);
+                if (isManaged(type)) assign(take(value, type), address, null); else store(value, address);
             }
             case If branch -> lowerIf(branch);
             case While loop -> {
@@ -435,7 +496,7 @@ public final class AstLowering {
                 BasicBlock end = newBlock("while.end");
                 jumpTo(test);
                 enter(test);
-                condition(loop.getCondition(), body, end);
+                conditionInScope(loop.getCondition(), body, end);
                 lowerLoopBody(loop.getBody(), body, test, end);
                 enter(end);
             }
@@ -446,7 +507,7 @@ public final class AstLowering {
                 jumpTo(body);
                 lowerLoopBody(loop.getBody(), body, test, end);
                 enter(test);
-                condition(loop.getCondition(), body, end);
+                conditionInScope(loop.getCondition(), body, end);
                 enter(end);
             }
             case For loop -> {
@@ -457,10 +518,14 @@ public final class AstLowering {
                 BasicBlock end = newBlock("for.end");
                 jumpTo(test);
                 enter(test);
-                if (loop.getCondition() == null) jumpTo(body); else condition(loop.getCondition(), body, end);
+                if (loop.getCondition() == null) jumpTo(body); else conditionInScope(loop.getCondition(), body, end);
                 lowerLoopBody(loop.getBody(), body, step, end);
                 enter(step);
-                if (loop.getIncrement() != null) emit(loop.getIncrement());
+                if (loop.getIncrement() != null) {
+                    current.scopes.add(new Scope(false, new ArrayList<>()));
+                    emitUnused(loop.getIncrement());
+                    closeScope();
+                }
                 jumpTo(test);
                 enter(end);
             }
@@ -470,14 +535,14 @@ public final class AstLowering {
             case Break stop -> leaveTo(current.breakTargets.peek());
             case Continue next -> leaveTo(current.continueTargets.peek());
             case PanicOn panic -> {
-                callRuntime("antro_panic", MirType.VOID, emit(panic.getErrorVariable()));
+                callRuntime("antro_panic", MirType.VOID, take(emit(panic.getErrorVariable()), TypePiece.ERROR));
                 jumpTo(unwindTarget());
             }
             case EjectOn eject -> {
                 Value error = emit(eject.getErrorVariable());
                 emit(new Instruction.Barrier(error));
                 callRuntime("antro_eject", MirType.VOID, error, zero(MirType.POINTER), zero(MirType.POINTER));
-                store(error, current.errorSlot);
+                assign(take(error, TypePiece.ERROR), current.errorSlot, null);
                 jumpTo(current.exitBlock);
             }
             case Defer defer -> {
@@ -514,6 +579,7 @@ public final class AstLowering {
                 BasicTypeSymbol symbol = model.getVariable(expr);
                 if (symbol != null && !inside.contains(symbol) && places.get(symbol) instanceof Value.Slot slot) {
                     emit(new Instruction.Capture(slot, expr.getAnchor()));
+                    current.captured.add(slot); // @HINT: it has to live until the end of the function
                 }
                 return null;
             }
@@ -551,6 +617,7 @@ public final class AstLowering {
 
     /** Jump out of a block, and out of the regions that were entered inside it. */
     private void leaveTo(JumpTarget target) {
+        leaveScopes(target.scopes());
         leaveRegions(target.regions());
         jumpTo(target.block());
     }
@@ -572,7 +639,7 @@ public final class AstLowering {
     private void lowerBranch(If branch, BasicBlock end) {
         BasicBlock then = newBlock("if.then");
         BasicBlock otherwise = newBlock("if.else");
-        condition(branch.getCondition(), then, otherwise);
+        conditionInScope(branch.getCondition(), then, otherwise);
         enter(then);
         lowerStatements(branch.getIfBranch());
         jumpTo(end);
@@ -605,9 +672,28 @@ public final class AstLowering {
         branch(emitAs(expression, TypePiece.BOOLEAN), then, otherwise);
     }
 
+    /** The same for a condition of its own, whose values are not needed any more after the branch. */
+    private void conditionInScope(Expr expression, BasicBlock then, BasicBlock otherwise) {
+        BasicBlock yes = newBlock("condition.yes");
+        BasicBlock no = newBlock("condition.no");
+        Set<BasicTypeSymbol> outer = current.changing;
+        current.changing = changedIn(expression);
+        current.scopes.add(new Scope(false, new ArrayList<>()));
+        condition(expression, yes, no);
+        Scope scope = current.scopes.remove(current.scopes.size() - 1);
+        current.changing = outer;
+
+        enter(yes);
+        releaseScope(scope);
+        jumpTo(then);
+        enter(no);
+        releaseScope(scope);
+        jumpTo(otherwise);
+    }
+
     private void lowerLoopBody(Block body, BasicBlock start, BasicBlock next, BasicBlock end) {
-        current.breakTargets.push(new JumpTarget(end, current.regions));
-        current.continueTargets.push(new JumpTarget(next, current.regions));
+        current.breakTargets.push(new JumpTarget(end, current.regions, current.scopes.size()));
+        current.continueTargets.push(new JumpTarget(next, current.regions, current.scopes.size()));
         enter(start);
         lowerStatements(body);
         jumpTo(next);
@@ -623,7 +709,7 @@ public final class AstLowering {
 
         MirType counterType = isArray ? MirType.I64 : mirType(itemType);
         Value.Slot counter = newSlot(counterType, "counter");
-        Value.Slot item = newSlot(symbol);
+        Value.Slot item = isManaged(itemType) ? own(newSlot(symbol)) : newSlot(symbol);
         Value array = null;
         Value limit = null;
 
@@ -655,7 +741,13 @@ public final class AstLowering {
         BasicBlock start = newBlock("each.start");
         if (isArray) {
             Value address = callRuntime("antro_arr_at", MirType.POINTER, array, position, new Value.PlainText(position(loop.getToken())));
-            store(load(address, mirType(itemType)), item);
+            Value element = load(address, mirType(itemType));
+            if (isManaged(itemType)) {
+                emit(new Instruction.Retain(element));
+                assign(element, item, null);
+            } else {
+                store(element, item);
+            }
         } else {
             store(position, item);
         }
@@ -671,7 +763,7 @@ public final class AstLowering {
     private void lowerSwitch(Switch branches) {
         Operand subject = operand(branches.getExpression());
         BasicBlock end = newBlock("switch.end");
-        current.breakTargets.push(new JumpTarget(end, current.regions));
+        current.breakTargets.push(new JumpTarget(end, current.regions, current.scopes.size()));
 
         for (SwitchCase branch : branches.getCaseBranches()) {
             BasicBlock body = newBlock("case.body");
@@ -697,7 +789,7 @@ public final class AstLowering {
         switch (statement.getOwner()) {
             case FUNCTION -> {
                 if (statement.getValue() != null) {
-                    store(emitAs(statement.getValue(), current.body.symbol().getReturnType()), current.resultSlot);
+                    returnValue(statement.getValue(), current.body.symbol().getReturnType());
                 }
                 emit(new Instruction.Mark("end", statement.getToken()));
                 jumpTo(current.exitBlock);
@@ -707,10 +799,29 @@ public final class AstLowering {
         }
     }
 
+    private void returnValue(Expr expression, TypePiece type) {
+        Value value = emitAs(expression, type);
+        if (!isManaged(type)) {
+            store(value, current.resultSlot);
+            return;
+        }
+        /* @HINT: A variable that is returned ends here, so it can hand its value over */
+        BasicTypeSymbol symbol = expression instanceof Variable variable ? model.getVariable(variable) : null;
+        if (symbol != null && isManaged(symbol.getType()) && places.get(symbol) instanceof Value.Slot slot
+                && !current.borrowed.contains(symbol) && !current.captured.contains(slot) && !isSelf(expression)
+                && !current.pooled.containsKey(value) && model.getConstant(expression) == null) {
+            store(zero(slot.content()), slot);
+        } else {
+            value = take(value, type);
+        }
+        assign(value, current.resultSlot, null);
+    }
+
     private void leaveWith(Expr value, ValueTarget target) {
         if (value != null) {
-            if (target.slot() != null) store(emitAs(value, target.type()), target.slot()); else emit(value);
+            if (target.slot() != null) give(emitAs(value, target.type()), target.type(), target.slot()); else emit(value);
         }
+        leaveScopes(target.scopes());
         leaveRegions(target.regions());
         jumpTo(target.end());
     }
@@ -728,14 +839,157 @@ public final class AstLowering {
 
         enter(caught);
         BasicTypeSymbol symbol = model.getDeclaration(pause);
-        Value.Slot slot = newSlot(symbol);
+        Value.Slot slot = own(newSlot(symbol));
         if (current.declaredInDefer != null) current.declaredInDefer.add(symbol);
         store(panic, slot);
         store(zero(MirType.POINTER), current.panicSlot);
         lowerStatements(pause.getBody());
-        if (!isTerminated() && !current.isMain) store(load(slot), current.panicSlot);
+        if (!isTerminated() && !current.isMain) {
+            assign(load(slot), current.panicSlot, null);
+            store(zero(MirType.POINTER), slot);
+        }
         jumpTo(end);
         enter(end);
+    }
+
+    /* ============================
+       Ownership
+    ============================ */
+
+    /** Whether values of a type are counted. */
+    private boolean isManaged(TypePiece type) {
+        if (type == null) return false;
+        if (type.isDynamic()) return !type.is(Kind.ANY_NUMBER);
+        return switch (type.getKind()) {
+            case STRING, ARRAY, STRUCT, ENUM, ERROR, ERROR_CONTEXT -> true;
+            default -> false;
+        };
+    }
+
+    /** Let a slot own its value until the current statement or block ends. */
+    private Value.Slot own(Value.Slot slot) {
+        current.owners.add(slot);
+        current.scopes.get(current.scopes.size() - 1).owners().add(slot);
+        return slot;
+    }
+
+    private void ownInBlock(Value.Slot slot) {
+        current.owners.add(slot);
+        for (int index = current.scopes.size() - 1; index >= 0; index--) {
+            if (!current.scopes.get(index).isBlock()) continue;
+            current.scopes.get(index).owners().add(slot);
+            return;
+        }
+    }
+
+    /** Give a new value an owner. It lives until the end of the statement, unless something takes it over. */
+    private Value pool(Value value, TypePiece type) {
+        if (value == null || !isManaged(type) || !(value instanceof Value.Temp) || current.pooled.containsKey(value)) return value;
+        Value.Slot slot = own(newSlot(value.type(), "temp"));
+        store(value, slot);
+        current.pooled.put(value, slot);
+        return value;
+    }
+
+    /** Read a value from a place that others can change, and keep it alive until the end of the statement. */
+    private Value share(Value value, TypePiece type) {
+        if (!isManaged(type) || !(value instanceof Value.Temp)) return value;
+        emit(new Instruction.Retain(value));
+        return pool(value, type);
+    }
+
+    /** Get a reference that is there to be stored: that of a new value, or else another one. */
+    private Value take(Value value, TypePiece type) {
+        if (value == null || !isManaged(type) || !(value instanceof Value.Temp)) return value;
+        for (Value next = value; next != null; next = current.origins.get(next)) {
+            Value.Slot owner = current.pooled.remove(next);
+            if (owner == null) continue;
+            store(zero(owner.content()), owner);
+            return value;
+        }
+        emit(new Instruction.Retain(value));
+        return value;
+    }
+
+    /** Store a reference in a place that owns its value, and let go of the one before. */
+    private void assign(Value owned, Value address, Token at) {
+        Value before = load(address, owned.type());
+        emit(new Instruction.Store(owned, address, at));
+        emit(new Instruction.Release(before));
+    }
+
+    /** Store a value in a slot that may own it. */
+    private void give(Value value, TypePiece type, Value.Slot slot) {
+        if (isManaged(type)) assign(take(value, type), slot, null); else store(value, slot);
+    }
+
+    /** A slot for the result of an expression with more than one way through it. */
+    private Value.Slot newChoice(TypePiece type, String name) {
+        Value.Slot slot = newSlot(mirType(type), name);
+        return isManaged(type) ? own(slot) : slot;
+    }
+
+    private Value readChoice(Value.Slot slot, TypePiece type) {
+        Value value = markNeverNull(load(slot), type);
+        if (isManaged(type)) current.pooled.put(value, slot);
+        return value;
+    }
+
+    private void releaseScope(Scope scope) {
+        for (int index = scope.owners().size() - 1; index >= 0; index--) {
+            Value.Slot slot = scope.owners().get(index);
+            if (current.captured.contains(slot)) continue;
+            emit(new Instruction.Release(load(slot)));
+            store(zero(slot.content()), slot);
+        }
+    }
+
+    private void closeScope() {
+        releaseScope(current.scopes.remove(current.scopes.size() - 1));
+    }
+
+    /** Release what ends with a jump out of some scopes. They stay open for the code that comes after. */
+    private void leaveScopes(int outer) {
+        for (int index = current.scopes.size() - 1; index >= outer; index--) releaseScope(current.scopes.get(index));
+    }
+
+    /** The variables that get another value somewhere inside a part of the source. */
+    private Set<BasicTypeSymbol> changedIn(Object part) {
+        Set<BasicTypeSymbol> found = Collections.newSetFromMap(new IdentityHashMap<>());
+        StatementSubTreeResolver finder = new StatementSubTreeResolver() {
+            @Override
+            public Void visitAssignment(Assignment expr) {
+                note(expr.getLeft());
+                return super.visitAssignment(expr);
+            }
+
+            @Override
+            public Void visitUnary(Unary expr) {
+                TokenType operator = expr.getOperator().getType();
+                if (operator == TokenType.INCREMENT || operator == TokenType.DECREMENT) note(expr.getRight());
+                return super.visitUnary(expr);
+            }
+
+            private void note(Expr target) {
+                if (target instanceof Variable variable && model.getVariable(variable) != null) found.add(model.getVariable(variable));
+            }
+
+            @Override
+            public Void visitFunction(Function stmt) {
+                return null;
+            }
+        };
+        if (part instanceof Block block) finder.visitBlock(block);
+        else if (part instanceof Stmt statement) statement.accept(finder);
+        else ((Expr) part).accept(finder);
+        return found;
+    }
+
+    /** @HINT: In `x = f(x);` the change comes last, so the old value is safe while the statement still uses it. */
+    private Set<BasicTypeSymbol> changedBy(Stmt statement) {
+        boolean isPlain = statement instanceof ExpressionSet set && set.getExpressions().size() == 1
+            && set.getExpressions().get(0) instanceof Assignment assignment && assignment.getLeft() instanceof Variable;
+        return changedIn(isPlain ? ((Assignment) ((ExpressionSet) statement).getExpressions().get(0)).getRight() : statement);
     }
 
     /* ============================
@@ -777,6 +1031,12 @@ public final class AstLowering {
     }
 
     private Value convert(Value value, TypePiece source, TypePiece target) {
+        Value result = convertValue(value, source, target);
+        if (result != value && result instanceof Value.Temp && isManaged(source) && isManaged(target)) current.origins.put(result, value);
+        return result;
+    }
+
+    private Value convertValue(Value value, TypePiece source, TypePiece target) {
         if (source.equals(target) || target.is(Kind.VOID)) return value;
 
         if (target.isDynamic()) {
@@ -880,12 +1140,17 @@ public final class AstLowering {
 
     private Value asText(Operand operand) {
         if (operand.type().is(Kind.STRING) && !operand.type().canBeNull()) return valueAs(operand, TypePiece.STRING);
-        return callRuntime("antro_to_str", MirType.POINTER, spill(valueAs(operand, TypePiece.ANY)));
+        return pool(callRuntime("antro_to_str", MirType.POINTER, spill(valueAs(operand, TypePiece.ANY))), TypePiece.STRING);
     }
 
     /* ============================
        Expressions
     ============================ */
+
+    /** An expression that is a whole statement. */
+    private void emitUnused(Expr expression) {
+        if (expression instanceof Assignment assignment) emitAssignment(assignment, false); else emit(expression);
+    }
 
     private Value emit(Expr expression) {
         Object constant = model.getConstant(expression);
@@ -898,7 +1163,8 @@ public final class AstLowering {
                 Value result = null;
                 for (Expr part : text.getParts()) {
                     Value next = asText(operand(part));
-                    result = result == null ? next : callRuntime("antro_str_concat", MirType.POINTER, result, next);
+                    result = result == null ? next
+                        : pool(callRuntime("antro_str_concat", MirType.POINTER, result, next), TypePiece.STRING);
                 }
                 yield result == null ? new Value.Text("") : result;
             }
@@ -906,26 +1172,27 @@ public final class AstLowering {
             case Index index -> {
                 EnumVariant variant = model.getVariant(index);
                 if (variant != null) yield emitVariant(variant, List.of(new FieldInit(null, index.getPosition())));
-                yield markNeverNull(load(place(index).address(), mirType(model.getType(index))), model.getType(index));
+                TypePiece type = model.getType(index);
+                yield share(markNeverNull(load(place(index).address(), mirType(type)), type), type);
             }
             case Unary unary -> emitUnary(unary);
             case Binary binary -> emitBinary(binary);
-            case Assignment assignment -> emitAssignment(assignment);
+            case Assignment assignment -> emitAssignment(assignment, true);
             case Ternary ternary -> {
                 TypePiece type = model.getType(ternary);
-                Value.Slot slot = newSlot(mirType(type), "choice");
+                Value.Slot slot = newChoice(type, "choice");
                 BasicBlock then = newBlock("then");
                 BasicBlock otherwise = newBlock("else");
                 BasicBlock end = newBlock("end");
                 condition(ternary.getCondition(), then, otherwise);
                 enter(then);
-                store(emitAs(ternary.getThenValue(), type), slot);
+                give(emitAs(ternary.getThenValue(), type), type, slot);
                 jumpTo(end);
                 enter(otherwise);
-                store(emitAs(ternary.getElseValue(), type), slot);
+                give(emitAs(ternary.getElseValue(), type), type, slot);
                 jumpTo(end);
                 enter(end);
-                yield markNeverNull(load(slot), type);
+                yield readChoice(slot, type);
             }
             case Call call -> emitCall(call).value();
             case Trial trial -> emitTrial(trial);
@@ -951,7 +1218,8 @@ public final class AstLowering {
             && (current.declaredInDefer == null || current.declaredInDefer.contains(symbol));
         Value.Temp result = current.function.newTemp(type);
         emit(new Instruction.Load(result, place, at, isChecked));
-        return markNeverNull(result, symbol.getType());
+        markNeverNull(result, symbol.getType());
+        return current.changing.contains(symbol) ? share(result, symbol.getType()) : result;
     }
 
     private Value emitFieldAccess(FieldAccess access) {
@@ -966,13 +1234,14 @@ public final class AstLowering {
             Value error = emit(access.getTarget());
             checkNull(error, target, access.getField());
             return switch (access.getField().getImage()) {
-                case "message" -> neverNull(callRuntime("antro_err_message", MirType.POINTER, error));
-                case "cause" -> neverNull(callRuntime("antro_err_cause", MirType.POINTER, error));
+                case "message" -> pool(neverNull(callRuntime("antro_err_message", MirType.POINTER, error)), TypePiece.STRING);
+                case "cause" -> pool(neverNull(callRuntime("antro_err_cause", MirType.POINTER, error)), TypePiece.STRING);
                 case "isEjected" -> cast(CastOperator.TRUNC, callRuntime("antro_err_is_ejected", MirType.I32, error), MirType.I1);
                 default -> error; // @HINT: `context` is the error itself, seen as an error context
             };
         }
-        return markNeverNull(load(place(access).address(), mirType(model.getType(access))), model.getType(access));
+        TypePiece type = model.getType(access);
+        return share(markNeverNull(load(place(access).address(), mirType(type)), type), type);
     }
 
     private void checkNull(Value pointer, TypePiece type, Token at) {
@@ -1093,7 +1362,13 @@ public final class AstLowering {
                 Value after = emitArithmetic(
                     operator, new Operand(before, type, null), new Operand(null, TypePiece.INT, 1L), type, unary.getOperator()
                 );
-                emit(new Instruction.Store(after, address, unary.getOperator()));
+                if (!isManaged(type)) {
+                    emit(new Instruction.Store(after, address, unary.getOperator()));
+                    return unary.isPostfix() ? before : after;
+                }
+                share(before, type);
+                emit(new Instruction.Retain(after));
+                assign(after, address, unary.getOperator());
                 return unary.isPostfix() ? before : after;
             }
             case MINUS -> {
@@ -1161,7 +1436,8 @@ public final class AstLowering {
                 if (other.constant() != null || mirType(other.type()) != MirType.POINTER) return bool(false);
                 return isNull(other.value());
             }
-            boolean mixesTypes = !leftType.isSameApartFromNull(rightType) && left.constant() == null && right.constant() == null
+            boolean mixesTypes = !leftType.isSameApartFromNull(rightType)
+                && !(leftType.getDeclaration() instanceof TraitSymbol) && !(rightType.getDeclaration() instanceof TraitSymbol) && left.constant() == null && right.constant() == null
                 && !leftType.is(Kind.NIL) && !rightType.is(Kind.NIL);
             if (isStrict && mixesTypes) return bool(false);
 
@@ -1220,7 +1496,7 @@ public final class AstLowering {
     private Value emitArithmetic(TokenType operator, Operand left, Operand right, TypePiece type, Token at) {
         if (type.is(Kind.STRING)) {
             Value start = asText(left);
-            return neverNull(callRuntime("antro_str_concat", MirType.POINTER, start, asText(right)));
+            return pool(neverNull(callRuntime("antro_str_concat", MirType.POINTER, start, asText(right))), TypePiece.STRING);
         }
 
         if (type.isDynamic()) {
@@ -1228,7 +1504,7 @@ public final class AstLowering {
             Value a = spill(valueAs(left, TypePiece.ANY));
             callRuntime("antro_any_binary", MirType.VOID, result, a, spill(valueAs(right, TypePiece.ANY)), int32(operatorCode(operator)));
             checkPanic("antro_any_binary");
-            return load(result);
+            return pool(load(result), type);
         }
 
         Value a = valueAs(left, type), b = valueAs(right, type);
@@ -1284,7 +1560,7 @@ public final class AstLowering {
         return select(isMinusOne, binary(BinaryOperator.SUB, zero(a.type()), a), binary(BinaryOperator.SDIV, a, safe));
     }
 
-    private Value emitAssignment(Assignment assignment) {
+    private Value emitAssignment(Assignment assignment, boolean isUsed) {
         TypePiece type = model.getType(assignment.getLeft());
         Token at = assignment.getOperator();
         TokenType operator = switch (at.getType()) {
@@ -1299,15 +1575,22 @@ public final class AstLowering {
         if (operator == null) {
             /* @HINT: The value comes first, because working it out can move the elements of an array */
             Value value = emitAs(assignment.getRight(), type);
-            emit(new Instruction.Store(value, place(assignment.getLeft()).addressForWrite(), at));
-            return value;
+            return change(place(assignment.getLeft()).addressForWrite(), value, type, at, isUsed);
         }
 
         Place place = place(assignment.getLeft());
         Operand before = new Operand(loadPlace(place.address(), type, at, assignment.getLeft()), type, null);
         Value value = emitArithmetic(operator, before, operand(assignment.getRight()), type, at);
-        emit(new Instruction.Store(value, place.addressForWrite(), at));
-        return value;
+        return change(place.addressForWrite(), value, type, at, isUsed);
+    }
+
+    private Value change(Value address, Value value, TypePiece type, Token at, boolean isUsed) {
+        if (!isManaged(type)) {
+            emit(new Instruction.Store(value, address, at));
+            return value;
+        }
+        assign(take(value, type), address, at);
+        return isUsed ? share(value, type) : value;
     }
 
     /* ============================
@@ -1319,7 +1602,7 @@ public final class AstLowering {
         CallableTypeSymbol.RuntimeBinding binding = symbol.getBinding();
 
         if (binding != null && binding.symbolName().equals("array")) return new CallResult(emitArrayCall(call), null);
-        if (binding != null) return emitRuntimeCall(call, symbol);
+        if (binding != null) return pool(emitRuntimeCall(call, symbol), symbol.getReturnType());
 
         Value self = null;
         boolean isSelf = false;
@@ -1351,9 +1634,16 @@ public final class AstLowering {
             emit(new Instruction.Mark("super " + symbol.getOwner().getName(), call.getIdentifier()));
         }
         markNeverNull(result.value(), symbol.getReturnType());
+        return pool(result, symbol.getReturnType());
+    }
+
+    private CallResult pool(CallResult result, TypePiece type) {
+        pool(result.error(), TypePiece.ERROR);
+        pool(result.value(), type);
         return result;
     }
 
+    /** @INFO: The functions from here to `spawn` return values that have no owner yet. */
     private CallResult callDirect(CallableTypeSymbol symbol, Value self, List<Value> arguments, Token at) {
         return callNamed(names.get(symbol), symbol, self, arguments, at);
     }
@@ -1436,7 +1726,7 @@ public final class AstLowering {
             return load(slot);
         }
         return switch (type.getKind()) {
-            case ARRAY, STRUCT, ENUM, ERROR, ERROR_CONTEXT ->
+            case STRING, ARRAY, STRUCT, ENUM, ERROR, ERROR_CONTEXT ->
                 callRuntime("antro_copy", MirType.POINTER, value, int32(type.is(Kind.ERROR_CONTEXT) ? Kind.ERROR.ordinal() : tagOf(type)));
             default -> value;
         };
@@ -1450,6 +1740,7 @@ public final class AstLowering {
             startFunction(body, function, false);
             Value payload = function.getParameters().get(1);
             CallResult result = callDirect(symbol, function.getParameters().get(0), readMessage(symbol, payload), null);
+            pool(result, symbol.getReturnType());
             if (result.value() != null) {
                 store(copyForActor(result.value(), symbol.getReturnType()), fieldAddress(messageLayout(symbol), payload, 0));
             }
@@ -1463,7 +1754,9 @@ public final class AstLowering {
     private List<Value> readMessage(CallableTypeSymbol symbol, Value payload) {
         List<Value> arguments = new ArrayList<>();
         for (int index = 0; index < symbol.getArity(); index++) {
-            arguments.add(load(fieldAddress(messageLayout(symbol), payload, index + 1), mirType(symbol.getParameterTypes().get(index))));
+            /* @HINT: The message made these copies for the call, so they end with it */
+            TypePiece type = symbol.getParameterTypes().get(index);
+            arguments.add(pool(load(fieldAddress(messageLayout(symbol), payload, index + 1), mirType(type)), type));
         }
         return arguments;
     }
@@ -1472,7 +1765,8 @@ public final class AstLowering {
     private CallResult create(CallableTypeSymbol symbol, List<Value> arguments, Token at) {
         ImplementationSymbol self = (ImplementationSymbol) symbol.getReceiver();
         Value object = allocate(objectLayout(self), new Value.TypeInfo(objectLayout(self)));
-        return new CallResult(object, setUp(self, object, arguments, at));
+        Value error = setUp(self, object, arguments, at);
+        return new CallResult(take(object, self.getType()), error);
     }
 
     /** @return the error that `init` ejected, or null when it cannot. */
@@ -1496,6 +1790,32 @@ public final class AstLowering {
         return error;
     }
 
+    /** Tell the runtime which function wants to know about actors that gave up. */
+    private void registerSupervisor(ImplementationSymbol self, Value object) {
+        if (self.getAllTraits().stream().noneMatch(TraitSymbol::isSupervisor)) return;
+        for (ImplementationSymbol part : self.getTree()) {
+            if (!ImplementationSymbol.hasPublicMethod(part, "childFailed")) continue;
+            CallableTypeSymbol symbol = (CallableTypeSymbol) self.getCompiled().get(new Slot(part, "childFailed"));
+            /* @NOTE: The runtime fills this message in by itself; see `ChildFailed` in `antro_actors.c` */
+            callRuntime("antro_actor_supervise", MirType.VOID, object, new Value.FunctionAddress(handlerOf(symbol)));
+            return;
+        }
+    }
+
+    private void registerRestartLimit(ImplementationSymbol self, Value object) {
+        if (self.getAllTraits().stream().noneMatch(TraitSymbol::isRestartLimit)) return;
+        List<Value> limits = new ArrayList<>();
+        for (String name : List.of("maxRestarts", "withinSeconds")) {
+            for (ImplementationSymbol part : self.getTree()) {
+                if (!ImplementationSymbol.hasPublicField(part, name)) continue;
+                limits.add(load(fieldAddress(self, object, new Slot(part, name)), MirType.I32));
+                break;
+            }
+        }
+        callRuntime("antro_actor_limit", MirType.VOID, object, limits.get(0), limits.get(1));
+        checkPanic("antro_actor_limit");
+    }
+
     /** `Name::spawn(...)`: start an actor and wait until its `init` and `entry` are done. */
     private CallResult spawn(CallableTypeSymbol symbol, List<Value> arguments, Token at) {
         ImplementationSymbol self = (ImplementationSymbol) symbol.getReceiver();
@@ -1503,7 +1823,11 @@ public final class AstLowering {
             SemanticModel.FunctionBody body = helperBody(name, TypePiece.VOID, true, self.getUnit());
             MirFunction function = new MirFunction(name, List.of(MirType.POINTER, MirType.POINTER), MirType.POINTER, null).export();
             startFunction(body, function, false);
-            Value error = setUp(self, function.getParameters().get(0), readMessage(symbol, function.getParameters().get(1)), null);
+            Value object = function.getParameters().get(0);
+            registerSupervisor(self, object);
+            Value error = setUp(self, object, readMessage(symbol, function.getParameters().get(1)), null);
+            registerRestartLimit(self, object);
+            pool(error, TypePiece.ERROR);
             if (error != null) store(callRuntime("antro_copy", MirType.POINTER, error, int32(Kind.ERROR.ordinal())), current.errorSlot);
             finishFunction();
         });
@@ -1669,14 +1993,15 @@ public final class AstLowering {
 
         switch (name.getImage()) {
             case "push" -> {
-                callRuntime("antro_arr_push", MirType.VOID, array, spill(emitAs(arguments.get(0), element)));
+                callRuntime("antro_arr_push", MirType.VOID, array, spill(take(emitAs(arguments.get(0), element), element)));
                 checkPanic("antro_arr_push");
                 return null;
             }
             case "pop" -> {
-                Value address = callRuntime("antro_arr_pop", MirType.POINTER, array);
+                Value.Slot last = newSlot(elementType, "last");
+                callRuntime("antro_arr_pop", MirType.VOID, array, last);
                 checkPanic("antro_arr_pop");
-                return markNeverNull(load(address, elementType), element);
+                return pool(markNeverNull(load(last), element), element);
             }
             case "length" -> {
                 return callRuntime("antro_arr_length", MirType.I32, array);
@@ -1687,15 +2012,15 @@ public final class AstLowering {
                 String function = value == null ? "antro_arr_at" : "antro_arr_write";
                 Value address = callRuntime(function, MirType.POINTER, array, position, new Value.PlainText(position(name)));
                 checkPanic(function);
-                if (value == null) return markNeverNull(load(address, elementType), element);
-                store(value, address);
+                if (value == null) return share(markNeverNull(load(address, elementType), element), element);
+                change(address, value, element, null, false);
                 return null;
             }
             case "slice" -> {
                 Value start = emitAs(arguments.get(0), TypePiece.INT);
                 Value slice = callRuntime("antro_arr_slice", MirType.POINTER, array, start, emitAs(arguments.get(1), TypePiece.INT));
                 checkPanic("antro_arr_slice");
-                return neverNull(slice);
+                return pool(neverNull(slice), arrayType);
             }
             case "contains" -> {
                 /* @HINT: Convert to the type of the elements first, and only then to a dynamic value */
@@ -1712,7 +2037,8 @@ public final class AstLowering {
                 return null;
             }
             default -> {
-                return neverNull(callRuntime("antro_arr_join", MirType.POINTER, array, emitAs(arguments.get(0), TypePiece.STRING)));
+                return pool(neverNull(callRuntime(
+                    "antro_arr_join", MirType.POINTER, array, emitAs(arguments.get(0), TypePiece.STRING))), TypePiece.STRING);
             }
         }
     }
@@ -1722,8 +2048,8 @@ public final class AstLowering {
         TypePiece type = model.getType(trial);
         Value.Slot slot = null;
         if (!type.is(Kind.VOID)) {
-            slot = newSlot(mirType(type), "attempt");
-            store(result.value(), slot);
+            slot = newChoice(type, "attempt");
+            give(result.value(), type, slot);
         }
 
         BasicBlock failed = newBlock("ejected");
@@ -1737,10 +2063,10 @@ public final class AstLowering {
         callRuntime("antro_eject", MirType.VOID, error, result.error(), note);
 
         if (trial.getUseBlock() == null) {
-            store(error, current.errorSlot);
+            assign(take(error, TypePiece.ERROR), current.errorSlot, null);
             jumpTo(current.exitBlock);
         } else {
-            current.useTargets.push(new ValueTarget(slot, type, end, current.regions));
+            current.useTargets.push(new ValueTarget(slot, type, end, current.regions, current.scopes.size()));
             lowerStatements(trial.getUseBlock());
             current.useTargets.pop();
             if (!isTerminated() && slot != null && model.isValueUsed(trial)) {
@@ -1751,7 +2077,7 @@ public final class AstLowering {
         }
 
         enter(end);
-        return slot == null ? null : markNeverNull(load(slot), type);
+        return slot == null ? null : readChoice(slot, type);
     }
 
     /* ============================
@@ -1761,7 +2087,7 @@ public final class AstLowering {
     private Value allocate(TypeLayout layout, Value header) {
         Value object = neverNull(callRuntime("antro_alloc_block", MirType.POINTER, sizeOf(layout)));
         store(header, fieldAddress(layout, object, 0));
-        return object;
+        return pool(object, layout.declaration().getType());
     }
 
     private Value emitArray(ArrayLiteral literal) {
@@ -1776,13 +2102,14 @@ public final class AstLowering {
 
         Value array = neverNull(callRuntime("antro_arr_new", MirType.POINTER, int32(size), int32(tagOf(element)),
             int64(type.getMaximumSize()), int64(values.size())));
+        pool(array, type);
         if (values.isEmpty()) return array;
 
         Value data = load(fieldAddress(arrayHeader(), array, 5), MirType.POINTER);
         for (int index = 0; index < values.size(); index++) {
             Value.Temp address = current.function.newTemp(MirType.POINTER);
             emit(new Instruction.ElementAddress(address, mirType(element), data, int64(index)));
-            store(values.get(index), address);
+            store(take(values.get(index), element), address);
         }
         return array;
     }
@@ -1794,7 +2121,7 @@ public final class AstLowering {
         Value[] values = emitFields(literal.getFields(), fieldNames, types);
         TypeLayout layout = structLayout(declaration);
         Value object = allocate(layout, new Value.TypeInfo(layout));
-        for (int index = 0; index < values.length; index++) store(values[index], fieldAddress(layout, object, index + 1));
+        for (int index = 0; index < values.length; index++) store(take(values[index], types.get(index)), fieldAddress(layout, object, index + 1));
         return object;
     }
 
@@ -1809,7 +2136,9 @@ public final class AstLowering {
         store(int64(variant.index()), fieldAddress(layout, item, 1));
         store(int64(number), fieldAddress(layout, item, 2));
         store(new Value.Text(variant.name()), fieldAddress(layout, item, 3));
-        for (int index = 0; index < values.size(); index++) store(values.get(index), fieldAddress(layout, item, ENUM_HEADER_FIELDS + index));
+        for (int index = 0; index < values.size(); index++) {
+            store(take(values.get(index), variant.types().get(index)), fieldAddress(layout, item, ENUM_HEADER_FIELDS + index));
+        }
         return item;
     }
 
@@ -1834,9 +2163,9 @@ public final class AstLowering {
         Value subject = emitAs(match.getSubject(), subjectType);
         Operand operand = new Operand(subject, subjectType, null);
 
-        Value.Slot slot = type.is(Kind.VOID) ? null : newSlot(mirType(type), "match");
+        Value.Slot slot = type.is(Kind.VOID) ? null : newChoice(type, "match");
         BasicBlock end = newBlock("match.end");
-        ValueTarget target = new ValueTarget(slot, type, end, current.regions);
+        ValueTarget target = new ValueTarget(slot, type, end, current.regions, current.scopes.size());
 
         for (MatchArm arm : match.getArms()) {
             BasicBlock body = newBlock("match.item");
@@ -1846,7 +2175,8 @@ public final class AstLowering {
             enter(body);
             BasicTypeSymbol known = model.getDeclaration(arm);
             if (known != null) {
-                store(convert(subject, subjectType, known.getType()), newSlot(known));
+                Value.Slot place = isManaged(known.getType()) ? own(newSlot(known)) : newSlot(known);
+                give(convert(subject, subjectType, known.getType()), known.getType(), place);
                 if (current.declaredInDefer != null) current.declaredInDefer.add(known);
             }
 
@@ -1859,7 +2189,7 @@ public final class AstLowering {
                         "this `match` item can end without giving a value", "add a `retn` with the value"));
                 }
             } else if (slot != null) {
-                store(emitAs(arm.value(), type), slot);
+                give(emitAs(arm.value(), type), type, slot);
             } else {
                 emit(arm.value());
             }
@@ -1870,7 +2200,7 @@ public final class AstLowering {
         /* @HINT: The type checker made sure that a `match` with a value covers everything */
         if (slot != null) terminate(new Terminator.Never()); else jumpTo(end);
         enter(end);
-        return slot == null ? null : markNeverNull(load(slot), type);
+        return slot == null ? null : readChoice(slot, type);
     }
 
     private Value emitPattern(MatchArm arm, Operand subject) {
@@ -1917,7 +2247,7 @@ public final class AstLowering {
     private int copyTagOf(TypePiece type) {
         if (type.isDynamic()) return -1;
         return switch (type.getKind()) {
-            case ARRAY, STRUCT, ENUM, ERROR -> tagOf(type);
+            case STRING, ARRAY, STRUCT, ENUM, ERROR -> tagOf(type);
             default -> TypeLayout.NO_TAG;
         };
     }

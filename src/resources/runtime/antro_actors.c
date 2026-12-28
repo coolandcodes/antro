@@ -17,6 +17,10 @@
  *     `synchronize_on` and `release_on`.
  *   - A core without work asks another one for an actor. Actors only move 
  *     between two messages, together with their mailbox and state cache.
+ *   - The actor that starts another one is its parent. An actor that panics too
+ *     often stops, with everything below it, and its parent is told.
+ *   - The compiler counts references without any locks, because no two cores ever
+ *     use the same value: everything is copied on its way to another actor.
  *   - Calls that block run on a few threads outside the cores.
  */
 #ifndef _GNU_SOURCE
@@ -29,6 +33,7 @@
 #include <pthread.h>
 #include <sched.h>
 #include <stdatomic.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -60,8 +65,9 @@
 #define BUDGET 4000
 #define SECTION 4096
 #define MINIMUM_STAY 1000000                /* nanoseconds before an actor can move again */
-#define MAX_FAILURES 5
-#define FAILURE_WINDOW INT64_C(10000000000)
+#define MAX_RESTARTS 3                      /* @HINT: the trait `RestartLimit` changes these two for one actor */
+#define RESTART_SECONDS 5
+#define LARGEST_LIMIT 1000
 #define SMALL_PAYLOAD 112
 #define SPIN_TIME 30000                     /* nanoseconds that an idle core keeps looking before it sleeps */
 #define SHORT_SPIN_TIME 2000                /* the same when there are more threads than processors */
@@ -73,15 +79,20 @@ typedef AntroErr *(*Handler)(void *object, void *payload);
 
 typedef enum Kind { CALL, REPLY, RESUME, STEAL, NOTHING_TO_STEAL, MOVE } Kind;
 
+/* What a message is about. The runtime sends the last two by itself. */
+typedef enum Role { WORK, CHILD_FAILED, STOP } Role;
+
 typedef struct Message {
     struct Message *next;
     Kind kind;
+    Role role;
     int32_t fromCore;
     uint64_t sequence;  /* counts what `fromCore` sent to the target */
     Actor *target;
     Actor *sender;      /* set while the message is on its way between cores */
     Fiber *waiter;      /* the fibre that waits for the reply, or NULL */
     Handler handler;
+    AntroParcel parcel; /* the memory of the arguments, and later of the reply */
     AntroErr *error;
     int32_t panicked;
     int32_t isLarge;
@@ -99,16 +110,28 @@ struct Actor {
     int32_t isStopped;
     uint64_t stamp;                 /* the number of the current message */
     int64_t arrival;
-    int64_t failures[MAX_FAILURES];
-    int32_t failureCount;
+    int64_t *failures;              /* when the last `maxRestarts` panics were */
+    int64_t failureCount;
+    int32_t maxRestarts;
+    int32_t withinSeconds;
+    Handler childFailed;            /* from the trait `Supervisor`, or NULL */
+    Actor *parent;                  /* never changes; NULL for one that `begin` started */
+    Actor *firstChild;              /* only the home of the parent touches the list */
+    Actor *nextSibling;
     Actor *nextReady;
+#ifdef ANTRO_CHECK_COUNTS
+    Actor *nextMade;
+#endif
     _Atomic(Actor *) waitingFor;
     _Atomic(int32_t) inFlight;      /* messages it sent that have not arrived */
     AntroBlock **changed;           /* what the current message changed, for the state cache */
     int32_t *sections;
     int32_t changedCount, changedSpace;
+    AntroBlock **doomed;            /* values without references that the old state may still need */
+    int32_t doomedCount, doomedSpace;
     uint64_t *sent;                 /* per core; only that core touches its entry */
     uint64_t *received;             /* per core; only the home touches it */
+    AntroArena arena;               /* the memory of everything that belongs to the actor */
 };
 
 struct Fiber {
@@ -168,6 +191,9 @@ struct Core {
 };
 
 static Core *cores;
+#ifdef ANTRO_CHECK_COUNTS
+static _Atomic(Actor *) allActors;
+#endif
 static int32_t coreCount = 1;
 static Queue **queues; /* [from * MAX_CORES + to], made when first used */
 static pthread_mutex_t queueLock = PTHREAD_MUTEX_INITIALIZER;
@@ -184,6 +210,8 @@ static int64_t spinTime = SHORT_SPIN_TIME;
 static _Thread_local Core *core;
 static _Thread_local Fiber *fiber;   /* the one that runs, or NULL in the scheduler */
 static _Thread_local Actor *actor;   /* the one that runs, or NULL */
+static AntroArena constantArena;     /* for the global constants, which every core can read */
+static AntroArena mainArena;         /* for `begin` */
 static _Thread_local int32_t regions;
 static _Thread_local int32_t yieldAfterRegion;
 
@@ -271,6 +299,7 @@ static void to_fiber(Fiber *next) {
     fiber = next;
     actor = next->actor;
     antro_message = actor != NULL ? actor->stamp : 0;
+    antro_arena = actor != NULL ? &actor->arena : &mainArena;
     antro_budget = BUDGET;
     core->sliceStart = now();
 #ifdef ANTRO_TSAN
@@ -286,6 +315,7 @@ static void to_fiber(Fiber *next) {
 #endif
     fiber = NULL;
     actor = NULL;
+    antro_arena = NULL;
     antro_message = 0;
 }
 
@@ -467,6 +497,7 @@ void *antro_message_new(Handler handler, int64_t size) {
     message->kind = CALL;
     message->handler = handler;
     message->isLarge = size > SMALL_PAYLOAD;
+    memset((char *) message + MESSAGE_HEADER, 0, (size_t) size);
     return (char *) message + MESSAGE_HEADER;
 }
 
@@ -486,9 +517,16 @@ void antro_message_free(void *payload) {
 
 static void to_mailbox(Actor *target, Message *message) {
     target->received[message->fromCore]++;
-    message->next = NULL;
-    if (target->first == NULL) target->first = message; else target->last->next = message;
-    target->last = message;
+    if (message->role == STOP) {
+        /* @HINT: The work that still waits is not going to be done, so do not wait for it */
+        message->next = target->first;
+        target->first = message;
+        if (target->last == NULL) target->last = message;
+    } else {
+        message->next = NULL;
+        if (target->first == NULL) target->first = message; else target->last->next = message;
+        target->last = message;
+    }
     if (message->sender != NULL) {
         atomic_fetch_sub_explicit(&message->sender->inFlight, 1, memory_order_release);
         message->sender = NULL;
@@ -532,6 +570,7 @@ static void yield_fiber(void) {
 
 static void dispatch(Actor *target, Message *message) {
     message->target = target;
+    if (antro_arena->outgoing.first != NULL) message->parcel = antro_seal();
     message->fromCore = core->id;
 
     Core *home = atomic_load_explicit(&target->home, memory_order_acquire);
@@ -573,10 +612,10 @@ void antro_send(void *object, void *payload) {
 static AntroErr *new_error(const char *format, const char *name) {
     char text[256];
     int length = snprintf(text, sizeof text, format, name);
-    AntroStr *message = antro_alloc((int64_t) sizeof(AntroStr) + length + 1);
-    message->length = length;
-    memcpy(message->data, text, (size_t) length);
-    return antro_error_new(message);
+    AntroStr *message = antro_str_new(text, length);
+    AntroErr *error = antro_error_new(message);
+    antro_release(message);
+    return error;
 }
 
 /*
@@ -596,6 +635,7 @@ AntroErr *antro_ask(void *object, void *payload, int32_t fails) {
         for (int32_t steps = 0; next != NULL && next != actor && steps < 1024; steps++) next = atomic_load(&next->waitingFor);
         if (next == actor) {
             atomic_store(&actor->waitingFor, NULL);
+            antro_drop_parcel(&antro_arena->outgoing);
             AntroErr *error = new_error("waiting for `%s` would never end, because it already waits for this actor", target->type->name->data);
             if (fails) {
                 error->ejected = 1;
@@ -610,6 +650,7 @@ AntroErr *antro_ask(void *object, void *payload, int32_t fails) {
     dispatch(target, message);
     to_scheduler();
     if (actor != NULL) atomic_store(&actor->waitingFor, NULL);
+    antro_adopt(&message->parcel); /* @HINT: the reply was copied for this actor, so it keeps the memory */
 
     if (message->panicked && !fails) {
         antro_panic(message->error);
@@ -645,7 +686,7 @@ void antro_touch(void *object, int64_t from, int64_t length) {
     if (block->size <= SECTION) {
         if (block->stamp == antro_message) return; /* @HINT: made or already noted by this message */
         if (block->shadow == NULL) {
-            block->shadow = antro_alloc(block->size);
+            block->shadow = antro_new(block->size, ANTRO_KIND_STR);
             memcpy(block->shadow, object, (size_t) block->size);
         }
         block->stamp = antro_message;
@@ -655,9 +696,9 @@ void antro_touch(void *object, int64_t from, int64_t length) {
 
     if (block->shadow == NULL) {
         if (block->stamp == antro_message) return;
-        block->shadow = antro_alloc(block->size);
+        block->shadow = antro_new(block->size, ANTRO_KIND_STR);
         memcpy(block->shadow, object, (size_t) block->size);
-        block->marks = antro_alloc((block->size / SECTION / 64 + 1) * 8);
+        block->marks = antro_new((block->size / SECTION / 64 + 1) * 8, ANTRO_KIND_STR);
     }
     for (int64_t section = from / SECTION; section <= (from + length - 1) / SECTION; section++) {
         uint64_t bit = UINT64_C(1) << (section % 64);
@@ -671,22 +712,110 @@ void antro_barrier(void *object) {
     antro_touch(object, 0, ((AntroBlock *) object - 1)->size);
 }
 
+/*
+ * The last reference to a value is gone. When the value is older than the 
+ * message, the state from before the message may still need it, so keep it 
+ * until the message is over. 
+ *
+ * @return whether the value is kept.
+ */
+static _Thread_local int isFreeing = 0;
+
+int antro_doom(AntroBlock *block) {
+    if (block->isDoomed) return 1;
+    if (actor == NULL || !useCache || isFreeing) return 0;
+    if (block->stamp == antro_message && block->shadow == NULL) return 0; /* @HINT: made by this message */
+
+    if (actor->doomedCount == actor->doomedSpace) {
+        actor->doomedSpace = actor->doomedSpace == 0 ? 16 : actor->doomedSpace * 2;
+        actor->doomed = realloc(actor->doomed, (size_t) actor->doomedSpace * sizeof(AntroBlock *));
+        if (actor->doomed == NULL) antro_out_of_memory();
+    }
+    block->isDoomed = 1;
+    actor->doomed[actor->doomedCount++] = block;
+    return 1;
+}
+
+/* The message is over, so whatever still has no reference can go. */
+static void free_doomed(void) {
+    isFreeing = 1;
+    for (int32_t index = 0; index < actor->doomedCount; index++) {
+        AntroBlock *block = actor->doomed[index];
+        block->isDoomed = 0;
+        if (block->count == 0) antro_destroy(block + 1);
+    }
+    actor->doomedCount = 0;
+    isFreeing = 0;
+}
+
+typedef struct Range {
+    AntroBlock *block;
+    char *live, *cached;
+    int64_t from, to;
+} Range;
+
+static Range range_of(int32_t index) {
+    AntroBlock *block = actor->changed[index];
+    Range range = { block, (char *) (block + 1), block->shadow, (int64_t) actor->sections[index] * SECTION, 0 };
+    range.to = block->size - range.from < SECTION ? block->size : range.from + SECTION;
+    /* @HINT: Other cores read the type and the actor of an object at any time, and those never change */
+    if (range.from == 0 && range.live == (char *) actor->object) range.from = (int64_t) sizeof(AntroObject);
+    return range;
+}
+
+static void retain_place(void *place, int isAny, void *data) {
+    (void) data;
+    antro_retain(antro_reference(place, isAny));
+}
+
+static void release_place(void *place, int isAny, void *data) {
+    (void) data;
+    antro_release(antro_reference(place, isAny));
+}
+
 /* Bring the cache up to date after a message that went well, or go back to it after a panic. */
 static void settle_changes(int goBack) {
-    for (int32_t index = 0; index < actor->changedCount; index++) {
-        AntroBlock *block = actor->changed[index];
-        int64_t start = (int64_t) actor->sections[index] * SECTION;
-        int64_t length = block->size - start < SECTION ? block->size - start : SECTION;
-        if (start == 0 && block + 1 == (AntroBlock *) actor->object) {
-            /* @HINT: Other cores read the type and the actor of an object at any time, and those never change */
-            start = (int64_t) sizeof(AntroObject);
-            length -= start;
+    if (goBack) {
+        /* @HINT: First count what the old state refers to, so that letting go of the new state frees none of it */
+        for (int32_t index = 0; index < actor->changedCount; index++) {
+            Range range = range_of(index);
+            antro_visit(range.block, range.cached, range.from, range.to, retain_place, NULL);
         }
-        char *live = (char *) (block + 1) + start, *cached = (char *) block->shadow + start;
-        memcpy(goBack ? live : cached, goBack ? cached : live, (size_t) length);
-        if (block->marks != NULL) block->marks[actor->sections[index] / 64] &= ~(UINT64_C(1) << (actor->sections[index] % 64));
+        for (int32_t index = 0; index < actor->changedCount; index++) {
+            Range range = range_of(index);
+            antro_visit(range.block, range.live, range.from, range.to, release_place, NULL);
+        }
+    }
+    for (int32_t index = 0; index < actor->changedCount; index++) {
+        Range range = range_of(index);
+        char *to = goBack ? range.live : range.cached, *from = goBack ? range.cached : range.live;
+        memcpy(to + range.from, from + range.from, (size_t) (range.to - range.from));
+        int32_t section = actor->sections[index];
+        if (range.block->marks != NULL) range.block->marks[section / 64] &= ~(UINT64_C(1) << (section % 64));
     }
     actor->changedCount = 0;
+    if (actor->doomedCount > 0) free_doomed();
+}
+
+/*
+ * A stopped actor never works again, so free its whole arena at once. Only the
+ * object itself stays, because others can still refer to the actor.
+ */
+static void free_state(void) {
+    AntroBlock *block = ANTRO_BLOCK(actor->object);
+#ifdef ANTRO_CHECK_COUNTS
+    /* @HINT: Do it one by one instead, to see whether the counts were right */
+    antro_visit(block, actor->object, (int64_t) sizeof(AntroObject), block->size, release_place, NULL);
+    free_doomed();
+    if (block->shadow != NULL) antro_free_block(ANTRO_BLOCK(block->shadow));
+    int64_t left = antro_count_values(antro_arena);
+    if (left != 0) fprintf(stderr, "check: %lld values are left in `%s`\n", (long long) left, actor->type->name->data);
+#endif
+    actor->doomedCount = 0;
+    memset((char *) actor->object + sizeof(AntroObject), 0, (size_t) block->size - sizeof(AntroObject));
+    block->shadow = NULL;
+    block->marks = NULL;
+    antro_drop_arena();
 }
 
 /* ============================
@@ -727,16 +856,25 @@ static void grow_copies(Copies *copies) {
     for (int32_t index = 0; index < copies->count; index++) copies->table[slot_of(copies, items[index].from)] = index + 1;
 }
 
-static void *copy_block(const void *from, int64_t size) {
-    AntroBlock *block = (AntroBlock *) antro_alloc_block(size) - 1;
+static void *copy_block(const void *from) {
+    const AntroBlock *source = ANTRO_BLOCK(from);
+    int64_t size = source->size;
+    AntroBlock *block = ANTRO_BLOCK(antro_new_outgoing(size, source->kind));
+    block->elementTag = source->elementTag;
     block->stamp = 0; /* @HINT: belongs to no message yet, so the first change to it is noted */
     memcpy(block + 1, from, (size_t) size);
     return block + 1;
 }
 
-/* Copy one value without what it points to, and put it on the list to finish it later. */
+/* Copy one value without what it points to, and put it on the list to finish it later. The caller gets a reference. */
 static void *copy_one(Copies *copies, void *from, int64_t tag) {
-    if (from == NULL || tag == ANTRO_TAG_STR) return from; /* @HINT: strings never change */
+    if (from == NULL) return NULL;
+    if (tag == ANTRO_TAG_STR) {
+        /* @HINT: Strings never change, but their count does. Those that are part of the program have none. */
+        const AntroStr *text = from;
+        if (ANTRO_BLOCK(from)->count < 0) return from;
+        return copy_block(text);
+    }
     if (tag == ANTRO_TAG_STRUCT) {
         const AntroObject *object = from;
         if (object->type->isActor && object->actor != NULL) return from; /* an actor goes by its address */
@@ -744,17 +882,20 @@ static void *copy_one(Copies *copies, void *from, int64_t tag) {
 
     if (copies->table != NULL) {
         int32_t known = copies->table[slot_of(copies, from)];
-        if (known != 0) return copies->items[known - 1].to;
+        if (known != 0) {
+            antro_retain(copies->items[known - 1].to);
+            return copies->items[known - 1].to;
+        }
     } else {
         for (int32_t index = 0; index < copies->count; index++) {
-            if (copies->items[index].from == from) return copies->items[index].to;
+            if (copies->items[index].from != from) continue;
+            antro_retain(copies->items[index].to);
+            return copies->items[index].to;
         }
     }
     if (copies->count == copies->space) grow_copies(copies);
 
-    int64_t size = tag == ANTRO_TAG_ARR ? (int64_t) sizeof(AntroArr)
-        : tag == ANTRO_TAG_ERR ? (int64_t) sizeof(AntroErr) : ((const AntroObject *) from)->type->size;
-    void *to = copy_block(from, size);
+    void *to = copy_block(from);
     copies->items[copies->count++] = (Copied) { from, to, tag };
     if (copies->table != NULL) copies->table[slot_of(copies, from)] = copies->count;
     return to;
@@ -763,7 +904,7 @@ static void *copy_one(Copies *copies, void *from, int64_t tag) {
 static void copy_field(Copies *copies, void *place, int64_t tag) {
     if (tag == -1) {
         AntroAny *value = place;
-        if (value->tag >= ANTRO_TAG_ARR) value->bits = (int64_t) (intptr_t) copy_one(copies, (void *) (intptr_t) value->bits, value->tag);
+        if (value->tag >= ANTRO_TAG_STR) value->bits = (int64_t) (intptr_t) copy_one(copies, (void *) (intptr_t) value->bits, value->tag);
     } else {
         *(void **) place = copy_one(copies, *(void **) place, tag);
     }
@@ -781,14 +922,16 @@ static void *copy_all(void *from, int64_t tag) {
         Copied item = copies.items[index];
         if (item.tag == ANTRO_TAG_ARR) {
             AntroArr *array = item.to;
-            array->data = copy_block(array->data, array->capacity * array->elementSize);
+            array->data = copy_block(array->data);
             int32_t element = array->elementTag;
-            if (element != -1 && element < ANTRO_TAG_ARR) continue;
+            if (element != -1 && element < ANTRO_TAG_STR) continue;
             for (int64_t position = 0; position < array->length; position++) {
                 copy_field(&copies, array->data + position * array->elementSize, element);
             }
         } else if (item.tag == ANTRO_TAG_ERR) {
             AntroErr *error = item.to;
+            error->message = copy_one(&copies, error->message, ANTRO_TAG_STR);
+            error->note = copy_one(&copies, error->note, ANTRO_TAG_STR);
             error->cause = copy_one(&copies, error->cause, ANTRO_TAG_ERR);
         } else {
             const AntroType *type = ((AntroObject *) item.to)->type;
@@ -807,7 +950,7 @@ void *antro_copy(void *from, int32_t tag) {
 }
 
 void antro_copy_any(AntroAny *value) {
-    if (value->tag >= ANTRO_TAG_ARR) value->bits = (int64_t) (intptr_t) copy_all((void *) (intptr_t) value->bits, value->tag);
+    if (value->tag >= ANTRO_TAG_STR) value->bits = (int64_t) (intptr_t) copy_all((void *) (intptr_t) value->bits, value->tag);
 }
 
 /* ============================
@@ -822,13 +965,28 @@ void *antro_actor_new(const AntroType *type) {
     if (made->sent == NULL) antro_out_of_memory();
     made->received = made->sent + coreCount;
     made->type = type;
+    made->maxRestarts = MAX_RESTARTS;
+    made->withinSeconds = RESTART_SECONDS;
+    made->parent = actor;
+    if (actor != NULL) {
+        made->nextSibling = actor->firstChild;
+        actor->firstChild = made;
+    }
 
-    AntroBlock *block = (AntroBlock *) antro_alloc_block(type->size) - 1;
-    block->stamp = 0;
+    AntroBlock *block = calloc(1, sizeof(AntroBlock) + (size_t) type->size); /* @HINT: outlives every arena */
+    if (block == NULL) antro_out_of_memory();
+    block->size = type->size;
+    block->kind = ANTRO_KIND_OBJECT;
+    block->count = -1; /* @HINT: every core can refer to an actor, so nobody counts */
     AntroObject *object = (AntroObject *) (block + 1);
     object->type = type;
     object->actor = made;
     made->object = object;
+#ifdef ANTRO_CHECK_COUNTS
+    /* @HINT: Lets a leak checker find the actors, which stay until the program ends */
+    made->nextMade = atomic_load(&allActors);
+    while (!atomic_compare_exchange_weak(&allActors, &made->nextMade, made)) { }
+#endif
 
     uint32_t place = atomic_fetch_add_explicit(&nextHome, 1, memory_order_relaxed) % (uint32_t) coreCount;
     made->arrival = now();
@@ -846,71 +1004,177 @@ static void reply(Message *message) {
     push_to(waiter->core, message);
 }
 
-/* Whether the actor panicked too often in a short time to go on. */
+/* ============================
+   Supervision
+   ============================ */
+
+/* @NOTE: The same layout as a message for `childFailed (child .Actor, reason .Err) void`. */
+typedef struct ChildFailed {
+    int64_t unused; /* @HINT: the place of a result */
+    void *child;
+    AntroErr *reason;
+} ChildFailed;
+
+void antro_actor_supervise(void *object, Handler childFailed) {
+    actor_of(object)->childFailed = childFailed;
+}
+
+void antro_actor_limit(void *object, int32_t maxRestarts, int32_t withinSeconds) {
+    Actor *owner = actor_of(object);
+    if (maxRestarts < 0 || maxRestarts > LARGEST_LIMIT || withinSeconds < 1) {
+        antro_panic(new_error("the restart limit of `%s` needs 0 to 1000 for `maxRestarts` and at least 1 for `withinSeconds`",
+            owner->type->name->data));
+        return;
+    }
+    owner->maxRestarts = maxRestarts;
+    owner->withinSeconds = withinSeconds;
+}
+
+/* Whether this panic is one too many for the restart limit. */
 static int note_failure(void) {
+    if (actor->maxRestarts == 0) return 1;
+    if (actor->failures == NULL) {
+        actor->failures = calloc((size_t) actor->maxRestarts, sizeof(int64_t));
+        if (actor->failures == NULL) antro_out_of_memory();
+    }
     int64_t moment = now();
-    int64_t oldest = actor->failures[actor->failureCount % MAX_FAILURES];
-    actor->failures[actor->failureCount % MAX_FAILURES] = moment;
+    int64_t *oldest = &actor->failures[actor->failureCount % actor->maxRestarts];
+    int isTooMany = actor->failureCount >= actor->maxRestarts && moment - *oldest < actor->withinSeconds * INT64_C(1000000000);
+    *oldest = moment;
     actor->failureCount++;
-    return actor->failureCount >= MAX_FAILURES && (actor->failureCount == MAX_FAILURES
-        ? moment - actor->failures[0] : moment - oldest) < FAILURE_WINDOW;
+    return isTooMany;
+}
+
+static void send_by_runtime(Actor *target, void *payload, Role role) {
+    Message *message = message_of(payload);
+    message->role = role;
+    dispatch(target, message);
+}
+
+static void stop_children(void) {
+    for (Actor *child = actor->firstChild; child != NULL; child = child->nextSibling) {
+        send_by_runtime(child, antro_message_new(NULL, 0), STOP);
+    }
+}
+
+/* The running actor is over. Stop everything below it, and tell the one above it. */
+static void escalate(AntroErr *reason) {
+    stop_children();
+    if (actor->parent == NULL) return;
+    ChildFailed *news = antro_message_new(NULL, sizeof(ChildFailed));
+    news->child = actor->object;
+    news->reason = antro_copy(reason, ANTRO_TAG_ERR);
+    send_by_runtime(actor->parent, news, CHILD_FAILED);
+}
+
+/* Count a failure of the running actor, and say on the error output what comes of it. */
+static void judge_failure(const char *goesOn) {
+    if (!note_failure()) {
+        fprintf(stderr, "  %s\n", goesOn);
+        return;
+    }
+    actor->isStopped = 1;
+    fprintf(stderr, "  the actor is stopped, because that was more than %d time%s in %d second%s\n",
+        actor->maxRestarts, actor->maxRestarts == 1 ? "" : "s", actor->withinSeconds, actor->withinSeconds == 1 ? "" : "s");
+    if (actor->parent == NULL) {
+        fputs("  no actor is above it; the rest of the program goes on\n", stderr);
+    } else {
+        fprintf(stderr, "  `%s`, which started it, is told\n", actor->parent->type->name->data);
+    }
 }
 
 /*
- * The supervisor of the core: the running actor panicked. It goes on with the 
- * state from before the message, and the message is dropped.
+ * The running actor panicked. It goes on with the state from before the 
+ * message, and the message is dropped.
  */
 static AntroErr *recover(AntroErr *panic, int isFirst) {
     AntroErr *copy = antro_copy(panic, ANTRO_TAG_ERR);
+    antro_release(panic);
     settle_changes(1);
-
-    const char *name = actor->type->name->data;
-    char title[256];
-    fflush(stdout);
-    flockfile(stderr);
     if (isFirst) {
         actor->isStopped = 1; /* @HINT: the panic goes to the code that called `spawn` */
-    } else {
-        snprintf(title, sizeof title, "panic in actor `%s`", name);
-        antro_report_error(title, copy);
-        if (note_failure()) {
-            actor->isStopped = 1;
-            fprintf(stderr, "  the actor is stopped, because it panicked %d times in 10 seconds\n", MAX_FAILURES);
-        } else {
-            fputs("  the actor goes on with the state from before the message\n", stderr);
-        }
+        return copy;
     }
+
+    char title[256];
+    snprintf(title, sizeof title, "panic in actor `%s`", actor->type->name->data);
+    fflush(stdout);
+    flockfile(stderr);
+    antro_report_error(title, copy);
+    judge_failure("the actor goes on with the state from before the message");
     funlockfile(stderr);
     return copy;
 }
 
+/* An actor below this one gave up, and nothing here deals with that. */
+static void take_blame(const ChildFailed *news) {
+    fflush(stdout);
+    flockfile(stderr);
+    fprintf(stderr, "actor `%s` has no `childFailed`, so the failure of `%s` counts as its own\n",
+        actor->type->name->data, ((AntroObject *) news->child)->type->name->data);
+    judge_failure("the actor goes on");
+    funlockfile(stderr);
+}
+
+static void drop_message(Message *message) {
+    antro_drop_parcel(&message->parcel);
+    if (message->role != WORK) return;
+    const char *name = actor->type->name->data;
+    message->panicked = 1;
+    AntroErr *error = new_error("the actor `%s` is stopped", name);
+    message->error = antro_copy(error, ANTRO_TAG_ERR);
+    message->parcel = antro_seal();
+    antro_release(error);
+    if (message->waiter != NULL) return;
+    flockfile(stderr);
+    fprintf(stderr, "a message to the stopped actor `%s` was dropped\n", name);
+    funlockfile(stderr);
+}
+
 static void run_message(Message *message) {
     antro_message = ++actor->stamp;
-    int isFirst = actor->stamp == 1;
+    int isFirst = actor->stamp == 1, wasStopped = actor->isStopped;
+    void *payload = (char *) message + MESSAGE_HEADER;
+    if (message->role == CHILD_FAILED) message->handler = actor->childFailed;
 
     if (actor->isStopped) {
-        const char *name = actor->type->name->data;
-        message->panicked = 1;
-        message->error = new_error("the actor `%s` is stopped", name);
-        if (message->waiter == NULL) {
-            flockfile(stderr);
-            fprintf(stderr, "a message to the stopped actor `%s` was dropped\n", name);
-            funlockfile(stderr);
-        }
+        drop_message(message);
+    } else if (message->role == STOP) {
+        actor->isStopped = 1;
+        stop_children();
+    } else if (message->handler == NULL) {
+        take_blame(payload);
+        if (actor->isStopped) escalate(((ChildFailed *) payload)->reason);
+        antro_drop_parcel(&message->parcel);
     } else {
-        AntroErr *error = message->handler(actor->object, (char *) message + MESSAGE_HEADER);
+        if (message->parcel.first != NULL) antro_adopt(&message->parcel);
+        AntroErr *error = message->handler(actor->object, payload);
         AntroErr *panic = antro_take_panic();
         if (panic != NULL) {
             message->panicked = 1;
+            antro_drop_parcel(&antro_arena->outgoing); /* @HINT: a reply that was not finished */
             message->error = recover(panic, isFirst);
         } else {
             settle_changes(0);
             message->error = error;
             if (isFirst && error != NULL) actor->isStopped = 1; /* @HINT: `init` ejected, so there is no actor */
         }
+        if (antro_arena->outgoing.first != NULL) message->parcel = antro_seal();
+        if (actor->isStopped) {
+            /* @HINT: When it never started, `spawn` already gave the problem to the parent */
+            if (isFirst) stop_children(); else escalate(message->error);
+        }
     }
 
-    if (message->waiter != NULL) reply(message); else free_message(message);
+    if (actor->isStopped && !wasStopped) free_state();
+    if (message->waiter != NULL) {
+        reply(message);
+    } else {
+        if (message->parcel.first != NULL) antro_drop_parcel(&message->parcel); /* @HINT: an error, or a result that nobody wants */
+        free_message(message);
+    }
+    if (actor->doomedCount > 0) free_doomed();
+    if (actor->arena.arrived > 0) antro_settle_arrived();
     count(&core->processed);
 }
 
@@ -1020,7 +1284,10 @@ static void *pool_loop(void *data) {
         firstJob = waiter->next;
         pthread_mutex_unlock(&jobLock);
 
+        /* @HINT: The fibre waits, so nobody else uses its arena until the job is done */
+        antro_arena = waiter->actor != NULL ? &waiter->actor->arena : &mainArena;
         waiter->work(waiter->workData);
+        antro_arena = NULL;
         Core *home = waiter->core;
         waiter->wakeUp.kind = RESUME;
         waiter->wakeUp.waiter = waiter;
@@ -1316,6 +1583,7 @@ static void run_core(void) {
 static void *core_loop(void *data) {
     core = data;
     run_core();
+    antro_leave_core();
     return NULL;
 }
 
@@ -1360,7 +1628,9 @@ int32_t antro_run(void (*setUp)(void), int32_t (*begin)(void)) {
 
     core = &cores[0];
     core->thread = pthread_self();
+    antro_arena = &constantArena;
     setUp();
+    antro_keep_constants(&constantArena);
     AntroErr *panic = antro_take_panic();
     if (panic != NULL) return antro_report(panic, NULL);
 
@@ -1374,6 +1644,17 @@ int32_t antro_run(void (*setUp)(void), int32_t (*begin)(void)) {
     for (int32_t index = 0; index < coreCount; index++) pin(&cores[index]);
     run_core();
     for (int32_t index = 1; index < coreCount; index++) pthread_join(cores[index].thread, NULL);
+#ifdef ANTRO_CHECK_COUNTS
+    antro_arena = &mainArena;
+    antro_empty_constants(&constantArena);
+    int64_t left = antro_count_values(&mainArena);
+    if (left != 0) fprintf(stderr, "check: %lld values are left\n", (long long) left);
+    for (Actor *next = allActors; next != NULL; next = next->nextMade) {
+        actor = next;
+        antro_arena = &actor->arena;
+        if (!actor->isStopped) free_state();
+    }
+#endif
     antro_stop();
     return mainCode;
 }

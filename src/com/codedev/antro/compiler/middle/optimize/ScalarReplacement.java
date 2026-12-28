@@ -58,6 +58,16 @@ final class ScalarReplacement {
                         /* @HINT: The address of an object is also that of its first field, the type */
                         kept.add(load.with(load.result(), List.of(fields.get(load.address()).get(0))));
                     case Instruction.Barrier barrier when fields.containsKey(barrier.base()) -> { }
+                    case Instruction.Release release when fields.containsKey(release.value()) -> {
+                        /* @HINT: That was its only reference, so now its fields let go of their values */
+                        TypeLayout layout = objects.get(release.value());
+                        for (int index = 0; index < layout.fields().size(); index++) {
+                            if (!layout.isCounted(index)) continue;
+                            Value.Temp held = function.newTemp(layout.fields().get(index));
+                            kept.add(new Instruction.Load(held, fields.get(release.value()).get(index), null, false));
+                            kept.add(new Instruction.Release(held));
+                        }
+                    }
                     default -> kept.add(instruction);
                 }
             }
@@ -90,6 +100,7 @@ final class ScalarReplacement {
                     }
                     case Instruction.Load load -> { }
                     case Instruction.Barrier barrier -> { }
+                    case Instruction.Release release -> { }
                     case Instruction.Store store -> leave(store.value(), bases, leaving);
                     default -> instruction.operands().forEach(operand -> leave(operand, bases, leaving));
                 }

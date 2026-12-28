@@ -1,0 +1,9 @@
+# mode: dev
+# expect: `childFailed`
+require: "actors.module";
+impl Boss on Actor, Supervisor {
+  init (void) void { }
+};
+begin: (void)
+  const boss = call: Boss::spawn();
+end;
