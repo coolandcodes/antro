@@ -1,0 +1,479 @@
+package: "collections.module";
+require: "sys.module/memory";
+
+# Hash maps, deques, ring buffers and trees that keep everything in arrays and
+# refer to it by index, never by pointer. An index is only good until the next
+# function that adds or removes something.
+#
+# Every `new...` function takes a limit. With `0` the collection grows when it
+# has to. With a number such as `64` it never holds more than that and panics
+# when it is full; when that number is known while compiling, and the collection
+# doesn't leave the function that makes it, all of it can be on the stack.
+#
+#   var ages = call: newHashMap<.str, .int>(0);
+#   call: mapSet(ages, "Ada", 36);
+#   call: print(call: mapGet(ages, "Ada", -1));
+
+# =========================
+#  HASH MAP
+# =========================
+
+# `slots` has, for every group of keys, the first entry, and `links` the next
+# one after every entry. Both count from one, so that zero means none.
+struct HashMap<K, V> {
+  keys K[],
+  values V[],
+  hashes .int[],
+  links .int[],
+  slots .int[],
+  limit .int
+};
+
+def: newHashMap<K, V>(limit .int) .HashMap<K, V> {
+  retn HashMap[
+    keys = call: emptyArray<K>(limit),
+    values = call: emptyArray<V>(limit),
+    hashes = call: emptyArray<.int>(limit),
+    links = call: emptyArray<.int>(limit),
+    slots = call: zeros(limit > 0 ? limit : 8),
+    limit = limit
+  ];
+};
+
+def: findEntry<K, V>(map .HashMap<K, V>, key K, code .int) .int {
+  var at .int = map:slots[code % call: map:slots::length()];
+  while (at != 0) {
+    if (map:hashes[at - 1] == code && map:keys[at - 1] == key) { retn at - 1; }
+    at = map:links[at - 1];
+  }
+  retn -1;
+};
+
+def: widenMap<K, V>(map .HashMap<K, V>) void {
+  const size .int = (call: map:slots::length()) * 2;
+  map:slots = call: zeros(size);
+  for (index in call: map:hashes::length()) {
+    const slot .int = map:hashes[index] % size;
+    map:links[index] = map:slots[slot];
+    map:slots[slot] = index + 1;
+  }
+};
+
+# Let whatever refers to the entry `from` refer to `to` from now on.
+def: relinkEntry<K, V>(map .HashMap<K, V>, from .int, to .int) void {
+  const slot .int = map:hashes[from - 1] % call: map:slots::length();
+  if (map:slots[slot] == from) {
+    map:slots[slot] = to;
+    retn;
+  }
+  var at .int = map:slots[slot];
+  while (map:links[at - 1] != from) { at = map:links[at - 1]; }
+  map:links[at - 1] = to;
+};
+
+# Where a key and its value are in `keys` and `values`, or -1.
+def: mapIndexOf<K, V>(map .HashMap<K, V>, key K) .int {
+  retn call: findEntry(map, key, call: hash(key));
+};
+
+def: mapHas<K, V>(map .HashMap<K, V>, key K) .bool {
+  retn (call: findEntry(map, key, call: hash(key))) >= 0;
+};
+
+def: mapGet<K, V>(map .HashMap<K, V>, key K, fallback V) V {
+  const index .int = call: findEntry(map, key, call: hash(key));
+  if (index < 0) { retn fallback; }
+  retn map:values[index];
+};
+
+def: mapSet<K, V>(map .HashMap<K, V>, key K, value V) void {
+  const code .int = call: hash(key);
+  const index .int = call: findEntry(map, key, code);
+  if (index >= 0) {
+    map:values[index] = value;
+    retn;
+  }
+  const count .int = call: map:keys::length();
+  if (map:limit <= 0 && count >= call: map:slots::length()) { call: widenMap(map); }
+
+  call: map:keys::push(key);
+  call: map:values::push(value);
+  call: map:hashes::push(code);
+  const slot .int = code % call: map:slots::length();
+  call: map:links::push(map:slots[slot]);
+  map:slots[slot] = count + 1;
+};
+
+# The last entry takes the place of the one that goes, so the order changes.
+def: mapRemove<K, V>(map .HashMap<K, V>, key K) .bool {
+  const index .int = call: findEntry(map, key, call: hash(key));
+  if (index < 0) { retn false; }
+
+  const last .int = (call: map:keys::length()) - 1;
+  call: relinkEntry(map, index + 1, map:links[index]);
+  if (index != last) {
+    call: relinkEntry(map, last + 1, index + 1);
+    map:hashes[index] = map:hashes[last];
+    map:links[index] = map:links[last];
+    map:keys[index] = map:keys[last];
+    map:values[index] = map:values[last];
+  }
+  call: map:keys::pop();
+  call: map:values::pop();
+  call: map:hashes::pop();
+  call: map:links::pop();
+  retn true;
+};
+
+def: mapLength<K, V>(map .HashMap<K, V>) .int {
+  retn call: map:keys::length();
+};
+
+def: mapClear<K, V>(map .HashMap<K, V>) void {
+  while ((call: map:keys::length()) > 0) {
+    call: map:keys::pop();
+    call: map:values::pop();
+    call: map:hashes::pop();
+    call: map:links::pop();
+  }
+  for (slot in call: map:slots::length()) { map:slots[slot] = 0; }
+};
+
+# =========================
+#  DEQUE
+# =========================
+
+# The items lie next to one another in any order. `order` is a circle with
+# their indices from the front to the back, and `places` tells for every item 
+# where in that circle it is.
+struct Deque<T> {
+  items T[],
+  order .int[],
+  places .int[],
+  first .int,
+  limit .int
+};
+
+def: newDeque<T>(limit .int) .Deque<T> {
+  retn Deque[
+    items = call: emptyArray<T>(limit),
+    order = call: zeros(limit > 0 ? limit : 8),
+    places = call: emptyArray<.int>(limit),
+    first = 0,
+    limit = limit
+  ];
+};
+
+def: widenDeque<T>(deque .Deque<T>) void {
+  const count .int = call: deque:order::length();
+  var order .int[] = call: zeros(count * 2);
+  for (index in count) {
+    const item .int = deque:order[(deque:first + index) % count];
+    order[index] = item;
+    deque:places[item] = index;
+  }
+  deque:order = order;
+  deque:first = 0;
+};
+
+def: takeItem<T>(deque .Deque<T>, place .int) T {
+  const index .int = deque:order[place], last .int = (call: deque:items::length()) - 1;
+  const value T = deque:items[index];
+  const moved T = call: deque:items::pop();
+  if (index != last) {
+    deque:items[index] = moved;
+    deque:places[index] = deque:places[last];
+    deque:order[deque:places[index]] = index;
+  }
+  call: deque:places::pop();
+  retn value;
+};
+
+def: pushBack<T>(deque .Deque<T>, value T) void {
+  const count .int = call: deque:items::length();
+  if (deque:limit <= 0 && count == call: deque:order::length()) { call: widenDeque(deque); }
+
+  call: deque:items::push(value);
+  const place .int = (deque:first + count) % call: deque:order::length();
+  deque:order[place] = count;
+  call: deque:places::push(place);
+};
+
+def: pushFront<T>(deque .Deque<T>, value T) void {
+  const count .int = call: deque:items::length();
+  if (deque:limit <= 0 && count == call: deque:order::length()) { call: widenDeque(deque); }
+
+  call: deque:items::push(value);
+  const room .int = call: deque:order::length();
+  deque:first = (deque:first + room - 1) % room;
+  deque:order[deque:first] = count;
+  call: deque:places::push(deque:first);
+};
+
+# Both panic when there is nothing left, as `pop` does on an array.
+def: popBack<T>(deque .Deque<T>) T {
+  const count .int = call: deque:items::length();
+  if (count == 0) { retn call: deque:items::pop(); }
+  retn call: takeItem(deque, (deque:first + count - 1) % call: deque:order::length());
+};
+
+def: popFront<T>(deque .Deque<T>) T {
+  if ((call: deque:items::length()) == 0) { retn call: deque:items::pop(); }
+  const place .int = deque:first;
+  deque:first = (place + 1) % call: deque:order::length();
+  retn call: takeItem(deque, place);
+};
+
+# The item at a position, counted from the front.
+def: dequeAt<T>(deque .Deque<T>, position .int) T {
+  if (position < 0 || position >= call: deque:items::length()) { retn deque:items[position]; }
+  retn deque:items[deque:order[(deque:first + position) % call: deque:order::length()]];
+};
+
+def: dequeLength<T>(deque .Deque<T>) .int {
+  retn call: deque:items::length();
+};
+
+# =========================
+#  RING BUFFER
+# =========================
+
+# Keeps the newest items: when it is full, the oldest one makes room.
+struct RingBuffer<T> { deque .Deque<T> };
+
+def: newRingBuffer<T>(limit .int) .RingBuffer<T> {
+  retn RingBuffer[deque = call: newDeque<T>(limit)];
+};
+
+def: ringPush<T>(ring .RingBuffer<T>, value T) void {
+  if (ring:deque:limit > 0 && (call: ring:deque:items::length()) == ring:deque:limit) { call: popFront(ring:deque); }
+  call: pushBack(ring:deque, value);
+};
+
+# The oldest item, which leaves the buffer.
+def: ringPop<T>(ring .RingBuffer<T>) T {
+  retn call: popFront(ring:deque);
+};
+
+# The item at a position, counted from the oldest.
+def: ringAt<T>(ring .RingBuffer<T>, position .int) T {
+  retn call: dequeAt(ring:deque, position);
+};
+
+def: ringLength<T>(ring .RingBuffer<T>) .int {
+  retn call: ring:deque:items::length();
+};
+
+# =========================
+#  TREE
+# =========================
+
+# A map that keeps its keys in order. It is an AA tree, so that finding, adding
+# and removing a key takes a number of steps that grows with the logarithm of
+# the length. Nodes count from one, so that zero means none.
+struct Tree<K, V> {
+  keys K[],
+  values V[],
+  left .int[],
+  right .int[],
+  levels .int[],
+  root .int,
+  removed .int
+};
+
+def: newTree<K, V>(limit .int) .Tree<K, V> {
+  retn Tree[
+    keys = call: emptyArray<K>(limit),
+    values = call: emptyArray<V>(limit),
+    left = call: emptyArray<.int>(limit),
+    right = call: emptyArray<.int>(limit),
+    levels = call: emptyArray<.int>(limit),
+    root = 0,
+    removed = 0
+  ];
+};
+
+def: levelOf<K, V>(tree .Tree<K, V>, node .int) .int {
+  if (node == 0) { retn 0; }
+  retn tree:levels[node - 1];
+};
+
+def: skewNode<K, V>(tree .Tree<K, V>, node .int) .int {
+  if (node == 0 || tree:left[node - 1] == 0) { retn node; }
+  const child .int = tree:left[node - 1];
+  if (tree:levels[child - 1] != tree:levels[node - 1]) { retn node; }
+  tree:left[node - 1] = tree:right[child - 1];
+  tree:right[child - 1] = node;
+  retn child;
+};
+
+def: splitNode<K, V>(tree .Tree<K, V>, node .int) .int {
+  if (node == 0 || tree:right[node - 1] == 0) { retn node; }
+  const child .int = tree:right[node - 1];
+  if (tree:right[child - 1] == 0 || tree:levels[tree:right[child - 1] - 1] != tree:levels[node - 1]) { retn node; }
+  tree:right[node - 1] = tree:left[child - 1];
+  tree:left[child - 1] = node;
+  tree:levels[child - 1] += 1;
+  retn child;
+};
+
+def: insertNode<K, V>(tree .Tree<K, V>, at .int, node .int) .int {
+  if (at == 0) { retn node; }
+  if (tree:keys[node - 1] < tree:keys[at - 1]) {
+    tree:left[at - 1] = call: insertNode(tree, tree:left[at - 1], node);
+  } else {
+    tree:right[at - 1] = call: insertNode(tree, tree:right[at - 1], node);
+  }
+  retn call: splitNode(tree, call: skewNode(tree, at));
+};
+
+def: removeNode<K, V>(tree .Tree<K, V>, at .int, key K) .int {
+  if (at == 0) { retn 0; }
+  if (key < tree:keys[at - 1]) {
+    tree:left[at - 1] = call: removeNode(tree, tree:left[at - 1], key);
+  } elif (tree:keys[at - 1] < key) {
+    tree:right[at - 1] = call: removeNode(tree, tree:right[at - 1], key);
+  } else {
+    if (tree:left[at - 1] == 0 && tree:right[at - 1] == 0) {
+      tree:removed = at;
+      retn 0;
+    }
+    # Take over the nearest key below, and remove the node that it came from
+    const isRight .bool = tree:left[at - 1] == 0;
+    var near .int = isRight ? tree:right[at - 1] : tree:left[at - 1];
+    while ((isRight ? tree:left[near - 1] : tree:right[near - 1]) != 0) {
+      near = isRight ? tree:left[near - 1] : tree:right[near - 1];
+    }
+    const next K = tree:keys[near - 1];
+    tree:keys[at - 1] = next;
+    tree:values[at - 1] = tree:values[near - 1];
+    if (isRight) {
+      tree:right[at - 1] = call: removeNode(tree, tree:right[at - 1], next);
+    } else {
+      tree:left[at - 1] = call: removeNode(tree, tree:left[at - 1], next);
+    }
+  }
+
+  const left .int = call: levelOf(tree, tree:left[at - 1]), right .int = call: levelOf(tree, tree:right[at - 1]);
+  const wanted .int = (left < right ? left : right) + 1;
+  if (wanted < tree:levels[at - 1]) {
+    tree:levels[at - 1] = wanted;
+    if (wanted < right) { tree:levels[tree:right[at - 1] - 1] = wanted; }
+  }
+  const top .int = call: skewNode(tree, at);
+  tree:right[top - 1] = call: skewNode(tree, tree:right[top - 1]);
+  if (tree:right[top - 1] != 0) {
+    const child .int = tree:right[top - 1];
+    tree:right[child - 1] = call: skewNode(tree, tree:right[child - 1]);
+  }
+  const middle .int = call: splitNode(tree, top);
+  tree:right[middle - 1] = call: splitNode(tree, tree:right[middle - 1]);
+  retn middle;
+};
+
+# Where a key and its value are in `keys` and `values`, or -1.
+def: treeIndexOf<K, V>(tree .Tree<K, V>, key K) .int {
+  var at .int = tree:root;
+  while (at != 0) {
+    if (key < tree:keys[at - 1]) {
+      at = tree:left[at - 1];
+    } elif (tree:keys[at - 1] < key) {
+      at = tree:right[at - 1];
+    } else {
+      retn at - 1;
+    }
+  }
+  retn -1;
+};
+
+def: treeHas<K, V>(tree .Tree<K, V>, key K) .bool {
+  retn (call: treeIndexOf(tree, key)) >= 0;
+};
+
+def: treeGet<K, V>(tree .Tree<K, V>, key K, fallback V) V {
+  const index .int = call: treeIndexOf(tree, key);
+  if (index < 0) { retn fallback; }
+  retn tree:values[index];
+};
+
+def: treeSet<K, V>(tree .Tree<K, V>, key K, value V) void {
+  const index .int = call: treeIndexOf(tree, key);
+  if (index >= 0) {
+    tree:values[index] = value;
+    retn;
+  }
+  call: tree:keys::push(key);
+  call: tree:values::push(value);
+  call: tree:left::push(0);
+  call: tree:right::push(0);
+  call: tree:levels::push(1);
+  tree:root = call: insertNode(tree, tree:root, call: tree:keys::length());
+};
+
+def: treeRemove<K, V>(tree .Tree<K, V>, key K) .bool {
+  if ((call: treeIndexOf(tree, key)) < 0) { retn false; }
+  tree:root = call: removeNode(tree, tree:root, key);
+
+  # The last node takes the place of the one that is free now
+  const free .int = tree:removed, last .int = call: tree:keys::length();
+  if (free != last) {
+    if (tree:root == last) {
+      tree:root = free;
+    } else {
+      var at .int = tree:root;
+      while (tree:left[at - 1] != last && tree:right[at - 1] != last) {
+        at = tree:keys[last - 1] < tree:keys[at - 1] ? tree:left[at - 1] : tree:right[at - 1];
+      }
+      if (tree:left[at - 1] == last) { tree:left[at - 1] = free; } else { tree:right[at - 1] = free; }
+    }
+    tree:keys[free - 1] = tree:keys[last - 1];
+    tree:values[free - 1] = tree:values[last - 1];
+    tree:left[free - 1] = tree:left[last - 1];
+    tree:right[free - 1] = tree:right[last - 1];
+    tree:levels[free - 1] = tree:levels[last - 1];
+  }
+  call: tree:keys::pop();
+  call: tree:values::pop();
+  call: tree:left::pop();
+  call: tree:right::pop();
+  call: tree:levels::pop();
+  retn true;
+};
+
+def: treeLength<K, V>(tree .Tree<K, V>) .int {
+  retn call: tree:keys::length();
+};
+
+# Where the lowest and the highest key are, or -1 when there is none.
+def: treeFirst<K, V>(tree .Tree<K, V>) .int {
+  var at .int = tree:root;
+  while (at != 0 && tree:left[at - 1] != 0) { at = tree:left[at - 1]; }
+  retn at - 1;
+};
+
+def: treeLast<K, V>(tree .Tree<K, V>) .int {
+  var at .int = tree:root;
+  while (at != 0 && tree:right[at - 1] != 0) { at = tree:right[at - 1]; }
+  retn at - 1;
+};
+
+def: collectIndices<K, V>(tree .Tree<K, V>, at .int, found .int[]) void {
+  if (at == 0) { retn; }
+  call: collectIndices(tree, tree:left[at - 1], found);
+  call: found::push(at - 1);
+  call: collectIndices(tree, tree:right[at - 1], found);
+};
+
+# The indices of all keys and values, from the lowest key to the highest.
+def: treeIndices<K, V>(tree .Tree<K, V>) .int[] {
+  var found .int[] = @{};
+  call: collectIndices(tree, tree:root, found);
+  retn found;
+};
+
+export {
+  .HashMap, newHashMap, mapSet, mapGet, mapHas, mapIndexOf, mapRemove, mapLength, mapClear,
+  .Deque, newDeque, pushBack, pushFront, popBack, popFront, dequeAt, dequeLength,
+  .RingBuffer, newRingBuffer, ringPush, ringPop, ringAt, ringLength,
+  .Tree, newTree, treeSet, treeGet, treeHas, treeIndexOf, treeRemove, treeLength, treeFirst, treeLast, treeIndices
+};

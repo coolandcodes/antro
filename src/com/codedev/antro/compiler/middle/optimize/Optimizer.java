@@ -68,6 +68,7 @@ public final class Optimizer {
                 BarrierRemoval.run(function);
             }
             removeUnusedFunctions();
+            StackPlacement.run(module);
         }
         if (module.usesActors()) YieldPlacement.run(module);
     }
@@ -78,6 +79,7 @@ public final class Optimizer {
             changed |= GraphCleaner.run(function);
             changed |= ConstantPropagation.run(function);
             changed |= CopyPropagation.run(function);
+            changed |= CallResolver.run(function);
             changed |= CountRemoval.run(function, effects);
             changed |= ScalarReplacement.run(function);
             changed |= GraphCleaner.run(function);
@@ -138,13 +140,17 @@ public final class Optimizer {
             for (BasicBlock block : pending.pop().getBlocks()) {
                 for (Instruction instruction : block.getInstructions()) {
                     if (instruction instanceof Instruction.Call call) use(call.callee(), used, pending);
-                    for (Value operand : instruction.operands()) {
-                        if (operand instanceof Value.FunctionAddress address) use(address.name(), used, pending);
-                    }
+                    instruction.operands().forEach(operand -> useAddress(operand, used, pending));
                 }
+                block.getTerminator().operands().forEach(operand -> useAddress(operand, used, pending));
             }
         }
         module.getFunctions().keySet().retainAll(used);
+    }
+
+    private void useAddress(Value operand, Set<String> used, Deque<MirFunction> pending) {
+        if (operand instanceof Value.FunctionAddress address) use(address.name(), used, pending);
+        if (operand instanceof Value.FunctionObject function) use(function.name(), used, pending);
     }
 
     private void use(String name, Set<String> used, Deque<MirFunction> pending) {

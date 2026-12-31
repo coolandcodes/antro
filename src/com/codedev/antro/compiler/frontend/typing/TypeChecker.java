@@ -2,6 +2,7 @@ package com.codedev.antro.compiler.frontend.typing;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -60,6 +61,9 @@ public final class TypeChecker {
     private static final int MAX_COPY_DEPTH = 64;
     private static final int MAX_CALL_DEPTH = 48;
     private static final int LONGEST_TITLE = 100;
+
+    /** The functions of an array that change the array itself. */
+    private static final Set<String> ARRAY_CHANGES = Set.of("push", "pop", "set", "reverse", "sort");
     private int copyDepth = 0;
     private String copyOrigin = null;
 
@@ -74,6 +78,10 @@ public final class TypeChecker {
     private boolean insideDefer = false;
     private TypePiece useBlockType = null;
     private MatchResult matchResult = null;
+    private final ChangeTracker changes = new ChangeTracker();
+    private boolean insidePattern = false;
+    private final Set<CallableTypeSymbol> openFunctions = new HashSet<>(); // @INFO: local functions that are being checked
+    private final List<InnerUse> innerUses = new ArrayList<>();
     private BasicTypeSymbol beingSettled; // @INFO: gets its type from the assignment that is checked now
     private TypePiece expectedType = null;
 
@@ -94,6 +102,9 @@ public final class TypeChecker {
             this.valueUsed = valueUsed;
         }
     }
+
+    /** A local function that is used inside itself, before it is known whether it needs an environment. */
+    private record InnerUse(CallableTypeSymbol symbol, Token at) {}
 
     /** Takes the place of a name that was declared with a problem. */
     private static final class InvalidSymbol extends Symbol {
@@ -168,6 +179,7 @@ public final class TypeChecker {
         }
         for (ImplementationSymbol implementation : implementations) checkImplementation(implementation);
         while (!pendingCopies.isEmpty()) pendingCopies.poll().run();
+        changes.report(diagnostics, implementations);
         return mainModel;
     }
 
@@ -194,6 +206,11 @@ public final class TypeChecker {
     }
 
     private void define(String key, Symbol symbol, Token at) {
+        if (currentFunction != null) {
+            String home = currentFunction.getUniqueName() + "/" + at.getLineNumber() + ":" + at.getColumnNumber();
+            if (symbol instanceof ComplexTypeSymbol type) type.setHome(home);
+            if (symbol instanceof GenericSymbol generic) generic.setHome(home);
+        }
         if (!currentScope.define(key, symbol)) {
             error(at, "`" + key + "` is already defined in this scope");
         }
@@ -356,10 +373,12 @@ public final class TypeChecker {
             }
             parameters.add(parameter.type() == null ? TypePiece.ANY : resolveType(parameter.type()));
         }
-        return new CallableTypeSymbol(
+        CallableTypeSymbol symbol = new CallableTypeSymbol(
             name, parameters, resolveReturnType(function.getReturnSignature(), function.getBody(), function.getName()),
             function.getReturnSignature().ejects(), function, unit.getFileName(), null
         );
+        if (function.isEffectMarked()) symbol.allowEffects();
+        return symbol;
     }
 
     private TypePiece resolveReturnType(ReturnSignature signature, Block body, Token name) {
@@ -455,8 +474,18 @@ public final class TypeChecker {
         return type;
     }
 
+    private TypePiece resolveFunctionType(TypeRef.Signature signature) {
+        List<TypePiece> parameters = new ArrayList<>();
+        for (TypeRef parameter : signature.parameters()) parameters.add(resolveType(parameter));
+        TypePiece result = signature.result() == null ? TypePiece.VOID : resolveType(signature.result());
+        if (result.isUnknown() || parameters.stream().anyMatch(TypePiece::isUnknown)) return TypePiece.UNKNOWN;
+        return TypePiece.function(parameters, result, signature.ejects(), signature.effectful());
+    }
+
     private TypePiece resolveBaseType(TypeRef annotation) {
         Token name = annotation.name();
+        if (annotation.group() != null) return resolveType(annotation.group());
+        if (annotation.signature() != null) return resolveFunctionType(annotation.signature());
 
         if (name.getType() == TokenType.TYPE_ARR) {
             if (annotation.arguments().size() != 1) {
@@ -542,12 +571,96 @@ public final class TypeChecker {
        ========================= */
 
     private void checkFunction(Function function, CallableTypeSymbol symbol) {
-        if (mode.isProduction() && !hasGuard(function.getBody())) {
+        /* @HINT: The functions of the standard library check their arguments in their own way */
+        if (mode.isProduction() && !unit.isStandard() && !hasGuard(function.getBody())) {
             error(function.getName(), "`" + function.getName().getImage() + "` has no `guard` block",
                 "`--build-mode=prod` needs invariants in every function");
         }
         if (registerFunctions) model.addFunction(new SemanticModel.FunctionBody(symbol, function, null, unit, model));
         checkBody(symbol, function.getParameters(), function.getBody());
+    }
+
+    /**
+     * @HINT: A local function that uses nothing around it is like any other 
+     * function. Only one that does is a value, with an environment.
+     */
+    private void checkLocalFunction(Function function, CallableTypeSymbol symbol) {
+        symbol.setEnclosing(currentFunction);
+        model.setLocalFunction(function, symbol);
+        openFunctions.add(symbol);
+        checkFunction(function, symbol);
+        openFunctions.remove(symbol);
+
+        if (!symbol.getCaptures().isEmpty()) {
+            for (InnerUse use : innerUses) {
+                if (use.symbol() != symbol) continue;
+                error(use.at(), "`" + symbol.getName() + "` uses variables of the function around it, so it is not there yet for a function inside it",
+                    "pass those variables to it as parameters");
+            }
+            symbol.makeClosure();
+            BasicTypeSymbol value = new BasicTypeSymbol(function.getName(), symbol.asValueType(), false, true, currentFunction);
+            value.setFunction(symbol);
+            value.markUsed();
+            currentScope.replace(symbol.getName(), value);
+            model.setDeclaration(function, value);
+        }
+        innerUses.removeIf(use -> use.symbol() == symbol);
+    }
+
+    /** A function without a name. What its signature leaves out comes from the type that is expected here. */
+    private TypePiece checkAnonymousFunction(AnonymousFunction expression, TypePiece expected) {
+        Function function = expression.getFunction();
+        ReturnSignature written = function.getReturnSignature();
+        TypePiece.Signature wanted = expected != null && expected.is(Kind.FUNCTION)
+            && expected.getSignature().parameters().size() == function.getParameters().size() ? expected.getSignature() : null;
+
+        List<TypePiece> parameters = new ArrayList<>();
+        for (Parameter parameter : function.getParameters()) {
+            if (parameter.type() == null && wanted == null && mode.isProduction()) {
+                error(parameter.name(), "the parameter `" + parameter.name().getImage() + "` has no type",
+                    "`--build-mode=prod` needs a type here, because nothing around the function tells it");
+            }
+            parameters.add(parameter.type() != null ? resolveType(parameter.type())
+                : wanted != null ? wanted.parameters().get(parameters.size()) : TypePiece.ANY);
+        }
+        boolean isOpen = written.type() == null && !written.isVoid() && wanted != null;
+        CallableTypeSymbol symbol = new CallableTypeSymbol(
+            "def", parameters, isOpen ? wanted.result() : resolveReturnType(written, function.getBody(), function.getName()),
+            written.ejects() || (isOpen && wanted.ejects()), function, unit.getFileName(), null
+        );
+        symbol.makeClosure();
+        symbol.setEnclosing(currentFunction);
+        if (function.isEffectMarked() || (wanted != null && wanted.effectful())) symbol.allowEffects();
+
+        model.setLocalFunction(function, symbol);
+        model.setFunctionValue(expression, symbol);
+        if (registerFunctions) model.addFunction(new SemanticModel.FunctionBody(symbol, function, null, unit, model));
+        checkBody(symbol, function.getParameters(), function.getBody());
+
+        if (symbol.getReturnType().isUnknown() || parameters.stream().anyMatch(TypePiece::isUnknown)) return TypePiece.UNKNOWN;
+        changes.addFunctionValue(symbol);
+        return symbol.asValueType();
+    }
+
+    /**
+     * Give a function its own copy of a variable of the function around it. A
+     * function in between has to keep one too, so that it can pass it on.
+     */
+    private BasicTypeSymbol capture(BasicTypeSymbol variable, CallableTypeSymbol function, Token at) {
+        if (variable.getOwner() == function) return variable;
+        if (function.getEnclosing() == null) return null;
+        BasicTypeSymbol near = capture(variable, function.getEnclosing(), at);
+        if (near == null || near.getType() == null) return near;
+        return function.getCaptures().computeIfAbsent(near, key -> {
+            BasicTypeSymbol copy = new BasicTypeSymbol(
+                new Token(TokenType.IDENTIFIER, key.getName(), at.getLineNumber(), at.getColumnNumber()), key.getType(), false, true, function);
+            copy.markCaptured();
+            copy.markUsed();
+            copy.setConstantValue(key.getConstantValue());
+            copy.setVariant(key.getVariant());
+            copy.setFunction(key.getFunction());
+            return copy;
+        });
     }
 
     private boolean hasGuard(Block body) {
@@ -599,6 +712,7 @@ public final class TypeChecker {
             );
             define(variable.getName(), variable, parameter.name());
             model.setDeclaration(parameter, variable);
+            changes.addParameter(variable, symbol, index);
         }
         checkStatements(body.getStatements());
         endScope();
@@ -629,6 +743,7 @@ public final class TypeChecker {
     private void checkStatement(Stmt statement) {
         switch (statement) {
             case VariableDeclaration declaration -> checkVariableDeclaration(declaration);
+            case Destructuring pattern -> checkDestructuring(pattern);
             case ExpressionSet set -> {
                 for (Expr expression : set.getExpressions()) {
                     if (expression instanceof Trial || expression instanceof Match || expression instanceof Call) {
@@ -663,7 +778,7 @@ public final class TypeChecker {
             case ForIn loop -> checkForIn(loop);
             case Switch branches -> checkSwitch(branches);
             case Function function -> {
-                if (declareFunction(function) instanceof CallableTypeSymbol symbol) checkFunction(function, symbol);
+                if (declareFunction(function) instanceof CallableTypeSymbol symbol) checkLocalFunction(function, symbol);
             }
             case FieldDefinition field -> checkFieldDefinition(field);
             case Struct struct -> {
@@ -757,6 +872,8 @@ public final class TypeChecker {
         } else if (!currentFunction.canEject()) {
             error(at, "`" + currentFunction.getName() + "` ejects an error but its signature does not say so",
                 currentFunction.getRole() == CallableTypeSymbol.Role.ENTRY ? "handle the error in a `use` block"
+                    : currentFunction.getReturnType().is(Kind.FUNCTION) && currentFunction.getReturnType().getSignature().ejects()
+                    ? "`->> .Err` belongs to the function that it returns here; to have both, put that type between `(` and `)`, as in `(.fn(.int) .int) ->> .Err`"
                     : "add `->> .Err` after its return type, or handle the error in a `use` block");
         }
     }
@@ -788,7 +905,7 @@ public final class TypeChecker {
                 } else {
                     type = actual;
                 }
-                if (declared == null && mode.isProduction() && constant == null && !isRuntimeCall(declarator.value())) {
+                if (declared == null && !insidePattern && mode.isProduction() && constant == null && !isRuntimeCall(declarator.value())) {
                     error(declarator.name(), "`" + declarator.name().getImage() + "` has no type",
                         "`--build-mode=prod` needs a type unless the value is a literal or comes from the standard library");
                 }
@@ -811,10 +928,120 @@ public final class TypeChecker {
             );
             /* @HINT: With a type like `.any`, the value alone doesn't tell which type is inside */
             if (!isMutable && type != null && !type.isDynamic()) symbol.setConstantValue(constant);
+            if (!isMutable) symbol.protectContents();
             symbol.setVariant(variant);
+            if (!isMutable && declarator.value() instanceof AnonymousFunction) symbol.setFunction(model.getFunctionValue(declarator.value()));
             define(symbol.getName(), symbol, declarator.name());
             model.setDeclaration(declarator, symbol);
+            BasicTypeSymbol root = declarator.value() == null ? null : rootOf(declarator.value());
+            if (root != null) changes.addAlias(symbol, root);
+            /* @HINT: A `var` gets a copy instead */
+            if (root != null && !isMutable && root.holdsGlobal()) symbol.shareGlobal();
         }
+    }
+
+    /** Check that a pattern fits its value, and declare its names. */
+    private void checkDestructuring(Destructuring pattern) {
+        Declarator hidden = pattern.getSource().getDeclarators().get(0);
+        boolean outer = insidePattern;
+        insidePattern = true;
+        checkVariableDeclaration(pattern.getSource());
+
+        BasicTypeSymbol symbol = model.getDeclaration(hidden);
+        symbol.markUsed();
+        /* @HINT: In a `match` item, or after `of X`, it is known which enum item the value is */
+        if (hidden.value() instanceof Variable variable && model.getVariable(variable) != null) {
+            symbol.setVariant(model.getVariable(variable).getVariant());
+        }
+
+        if (checkShape(pattern, symbol)) {
+            for (Stmt part : pattern.getParts()) checkStatement(part);
+        } else {
+            /* @HINT: Declare the names anyway, so that the code after it isn't full of mistakes that aren't there */
+            declareUnknown(pattern);
+        }
+        insidePattern = outer;
+    }
+
+    private void declareUnknown(Destructuring pattern) {
+        for (Stmt part : pattern.getParts()) {
+            if (part instanceof Destructuring inner) {
+                declareUnknown(inner);
+            } else {
+                Declarator declarator = ((VariableDeclaration) part).getDeclarators().get(0);
+                BasicTypeSymbol symbol = new BasicTypeSymbol(declarator.name(), TypePiece.UNKNOWN, true, true, currentFunction);
+                define(symbol.getName(), symbol, declarator.name());
+                model.setDeclaration(declarator, symbol);
+            }
+        }
+    }
+
+    private boolean checkShape(Destructuring pattern, BasicTypeSymbol source) {
+        TypePiece type = source.getType();
+        if (type == null || type.isUnknown()) return false;
+        Token at = pattern.getAnchor();
+        EnumVariant variant = source.getVariant();
+
+        if (type.canBeNull()) {
+            error(at, "this value is `" + type + "`, so it can be null and cannot be taken apart", "compare it with `null` first");
+            return false;
+        }
+        if (pattern.isArray()) {
+            if (type.is(Kind.ARRAY)) {
+                int count = pattern.getNames().size();
+                Expr value = pattern.getSource().getDeclarators().get(0).value();
+                int known = value instanceof ArrayLiteral literal ? literal.getElements().size() : -1;
+                if (known >= 0 && (pattern.getRest() == null ? known != count : known < count)) {
+                    error(at, "the pattern takes " + count + " value(s), but the array has " + known);
+                }
+                return true;
+            }
+            if (type.is(Kind.ENUM) && variant != null) {
+                int count = variant.types().size();
+                if (pattern.getNames().size() > count || (pattern.getRest() == null && pattern.getNames().size() < count)) {
+                    error(at, "`" + variant.name() + "` has " + count + " value(s), but the pattern takes " + pattern.getNames().size(),
+                        pattern.getNames().size() < count ? "add `...` to leave out the rest" : null);
+                    return false;
+                }
+                return true;
+            }
+            error(at, "a value of type `" + type + "` cannot be taken apart with `[` and `]`", type.is(Kind.ENUM)
+                ? "only a `match` item such as `" + type + " of ...` tells which enum item it is"
+                : type.is(Kind.STRUCT) ? "use `{` and `}`" : null);
+            return false;
+        }
+
+        Collection<String> fields = null;
+        if (type.is(Kind.ENUM)) {
+            if (variant == null) {
+                error(at, "it is not known here which item of `" + type + "` this value is",
+                    "take it apart in a `match` item, e.g. `" + type + " of ... { ... } => ...`");
+                return false;
+            }
+            fields = variant.fieldNames();
+            if (fields.isEmpty()) {
+                error(at, "the values of `" + variant.name() + "` have no names", "use `[` and `]`");
+                return false;
+            }
+        } else if (type.getDeclaration() instanceof ImplementationSymbol || type.getDeclaration() instanceof TraitSymbol) {
+            if (pattern.getRest() == null) {
+                error(at, "`" + type + "` is not a plain struct, so the pattern needs a `...`", "add `...` at the end");
+            }
+            return true;
+        } else if (type.is(Kind.STRUCT)) {
+            fields = type.getDeclaration().getMembers().keySet();
+        }
+        if (fields == null) {
+            error(at, "a value of type `" + type + "` cannot be taken apart with `{` and `}`",
+                type.is(Kind.ARRAY) ? "use `[` and `]`" : null);
+            return false;
+        }
+        List<String> missing = new ArrayList<>(fields);
+        pattern.getNames().forEach(name -> missing.remove(name.getImage()));
+        if (pattern.getRest() == null && !missing.isEmpty()) {
+            error(at, "the pattern leaves out " + String.join(", ", missing), "take them too, or add `...` to leave them out");
+        }
+        return true;
     }
 
     private boolean isRuntimeCall(Expr expression) {
@@ -983,7 +1210,7 @@ public final class TypeChecker {
             return false;
         }
 
-        if (target.isSameApartFromNull(source)) {
+        if (target.isSameApartFromNull(source) || target.canStandFor(source)) {
             if (!source.canBeNull() || target.canBeNull()) return true;
             String message = where + " is `" + target + "`, but this value can be null";
             String advice = "compare it with `null` first, or write the type as `&" + target + "`";
@@ -1003,6 +1230,19 @@ public final class TypeChecker {
             error(at, where + " is `" + target + "`, but this value is `" + source + "`", missing.isEmpty()
                 ? "`" + from.getName() + "` does not implement the trait"
                 : "`" + from.getName() + "` does not pass on `" + missing + "`; add it to its `inherits { ... };`");
+            return false;
+        }
+
+        if (source.is(Kind.FUNCTION) || target.is(Kind.FUNCTION)) {
+            boolean areBoth = source.is(Kind.FUNCTION) && target.is(Kind.FUNCTION);
+            boolean isAboutEffects = areBoth && TypePiece.function(target.getSignature().parameters(), target.getSignature().result(),
+                target.getSignature().ejects(), true).canStandFor(source);
+            Object called = model.getFunctionValue(value) == null || value instanceof AnonymousFunction ? null : model.getFunctionValue(value).getName();
+            error(at, where + " is `" + target + "`, but this value is `" + source + "`",
+                isAboutEffects ? "this function can do I/O, so the type has to say so: `<%IO> " + target + "`"
+                    : areBoth ? "the types of the parameters and of the result, and `->> .Err`, have to be the same; put the call in a `def (...) { ... }` to change them"
+                    : target.isDynamic() ? "a dynamic type cannot hold a function"
+                    : called != null ? "call it with `call: " + called + "(...)`" : null);
             return false;
         }
 
@@ -1098,9 +1338,9 @@ public final class TypeChecker {
             case Literal literal -> checkLiteral(literal);
             case FormattedString text -> {
                 for (Expr part : text.getParts()) {
-                    if (checkExpression(part, null).is(Kind.VOID)) {
-                        error(part.getAnchor(), "this call returns nothing, so it cannot be part of a string");
-                    }
+                    TypePiece type = checkExpression(part, null);
+                    if (type.is(Kind.VOID)) error(part.getAnchor(), "this call returns nothing, so it cannot be part of a string");
+                    if (type.is(Kind.FUNCTION)) error(part.getAnchor(), "a function cannot be part of a string");
                 }
                 yield TypePiece.STRING;
             }
@@ -1127,6 +1367,7 @@ public final class TypeChecker {
             case ArrayLiteral array -> checkArrayLiteral(array, expected);
             case StructLiteral literal -> checkStructLiteral(literal, expected);
             case Match match -> checkMatch(match, expected);
+            case AnonymousFunction function -> checkAnonymousFunction(function, expected);
             default -> throw new IllegalStateException("Unexpected expression: " + expression.getClass().getSimpleName());
         };
     }
@@ -1154,9 +1395,17 @@ public final class TypeChecker {
                     "copy it into a local variable before the `defer`");
             }
             if (!found.isGlobal() && found.getOwner() != currentFunction) {
-                /* @TODO: Closures */
-                error(name, "a local function cannot use `" + name.getImage() + "` from the function around it yet",
-                    "pass it as a parameter");
+                BasicTypeSymbol copy = capture(found, currentFunction, name);
+                if (copy == null) {
+                    error(name, "a generic function cannot use `" + name.getImage() + "` from the function around it",
+                        "pass it as a parameter");
+                    return TypePiece.UNKNOWN;
+                }
+                if (receiver != null && receiver.isActor() && found.getType() == receiver.getType() && name.getImage().equals("self")) {
+                    error(name, "a function that is a value cannot use the `self` of an actor, because another actor could call it",
+                        "copy the fields that it needs into variables first");
+                }
+                found = copy;
             }
             model.setVariable(variable, found);
             model.setConstant(variable, found.getConstantValue());
@@ -1170,7 +1419,11 @@ public final class TypeChecker {
 
         if (symbol instanceof InvalidSymbol) return TypePiece.UNKNOWN;
         if (symbol instanceof CallableTypeSymbol || symbol instanceof GenericSymbol) {
-            error(name, "`" + name.getImage() + "` is a function; call it with `call: " + name.getImage() + "(...)`");
+            return checkFunctionName(variable, symbol, name);
+        }
+        if (symbol == null && library.resolve(name.getImage()) != null) {
+            error(name, "`" + name.getImage() + "` belongs to the runtime, so it is not a value by itself",
+                "put the call in a function, as in `def (...) { retn call: " + name.getImage() + "(...); }`");
             return TypePiece.UNKNOWN;
         }
         if (resolveName("." + name.getImage(), name) != null) {
@@ -1179,6 +1432,20 @@ public final class TypeChecker {
         }
         error(name, "`" + name.getImage() + "` is not defined", helpForMissing(name.getImage()));
         return TypePiece.UNKNOWN;
+    }
+
+    /** The name of a function without a call, which stands for the function itself. */
+    private TypePiece checkFunctionName(Expr expression, Symbol symbol, Token name) {
+        if (!(symbol instanceof CallableTypeSymbol function)) {
+            error(name, "`" + name.getImage() + "` is generic, so it is not known which copy of it this is",
+                "put the call in a function, as in `def (x .int) .int { retn call: " + name.getImage() + "(x); }`");
+            return TypePiece.UNKNOWN;
+        }
+        if (openFunctions.contains(function)) innerUses.add(new InnerUse(function, name));
+        if (function.getReturnType().isUnknown() || function.getParameterTypes().stream().anyMatch(TypePiece::isUnknown)) return TypePiece.UNKNOWN;
+        model.setFunctionValue(expression, function);
+        changes.addFunctionValue(function);
+        return function.asValueType();
     }
 
     /**
@@ -1238,6 +1505,10 @@ public final class TypeChecker {
                 model.setVariable(access, constant);
                 model.setConstant(access, constant.getConstantValue());
                 return constant.getType();
+            }
+            if (aliased != null && aliased.unit() != null && aliased.unit().exports(field.getImage())
+                    && aliased.unit().getGlobalScope().resolveLocal(field.getImage()) instanceof CallableTypeSymbol function) {
+                return checkFunctionName(access, function, field);
             }
             if (aliased != null) {
                 error(field, "`" + prefix.getIdentifier().getImage() + "` does not export a constant `" + field.getImage() + "`");
@@ -1417,6 +1688,8 @@ public final class TypeChecker {
             TypePiece other = left.is(Kind.STRING) ? right : left;
             if (other.is(Kind.VOID)) {
                 error(operator, "this call returns nothing, so it cannot be part of a string");
+            } else if (other.is(Kind.FUNCTION)) {
+                error(operator, "a function cannot be part of a string");
             } else if (!other.is(Kind.STRING)) {
                 requireDevelopment(left.is(Kind.STRING) ? rightExpr.getAnchor() : leftExpr.getAnchor(), other, TypePiece.STRING);
             }
@@ -1488,7 +1761,12 @@ public final class TypeChecker {
     }
 
     private void checkComparable(Token at, Expr leftExpr, TypePiece left, Expr rightExpr, TypePiece right) {
-        if (left.isUnknown() || right.isUnknown() || left.isDynamic() || right.isDynamic()) return;
+        if (left.isUnknown() || right.isUnknown()) return;
+        if ((left.is(Kind.FUNCTION) && !right.is(Kind.NIL)) || (right.is(Kind.FUNCTION) && !left.is(Kind.NIL))) {
+            error(at, "a function can only be compared with `null`");
+            return;
+        }
+        if (left.isDynamic() || right.isDynamic()) return;
 
         if (left.is(Kind.NIL) || right.is(Kind.NIL)) {
             TypePiece other = left.is(Kind.NIL) ? right : left;
@@ -1560,11 +1838,59 @@ public final class TypeChecker {
 
             /* @HINT: `const x;` gets its value later; definite assignment checks that this happens once */
             if (!symbol.isInitialized() && operator.getType() == TokenType.ASSIGN) return;
+            if (symbol.isCaptured()) {
+                reportCaptured(symbol, operator);
+                return;
+            }
             error(operator, "`" + symbol.getName() + "` cannot be changed after it has a value",
                 symbol.isGlobal() ? "copy it into a `var` first" : null);
         } else if (model.getVariant(target) != null || model.getVariable(target) != null) {
             error(operator, "this value cannot be changed");
+        } else {
+            checkContents(target, operator);
         }
+    }
+
+    private void reportCaptured(BasicTypeSymbol symbol, Token at) {
+        error(at, "`" + symbol.getName() + "` belongs to the function around this one, so it cannot change in here",
+            "this function has the value from the moment it was made; copy it into a `var` with another name, or return the new value");
+    }
+
+    /** The variable that a value is, or is a part of; null when it comes from somewhere else. */
+    private BasicTypeSymbol rootOf(Expr expression) {
+        Expr owner = expression;
+        while (!(owner instanceof Variable)) {
+            if (model.getVariable(owner) != null) return model.getVariable(owner); // @HINT: a constant of another file
+            if (owner instanceof FieldAccess access) owner = access.getTarget();
+            else if (owner instanceof Index index) owner = index.getTarget();
+            else return null;
+        }
+        return model.getVariable(owner);
+    }
+
+    /**
+     * Check a change to a field or an element of `target`, or to what is inside.
+     *
+     * @NOTE: A global can never change, so that is an error. For a local `const`
+     * it is a warning for one release, so that programs can be updated; after 
+     * that it becomes an error too.
+     */
+    private void checkContents(Expr target, Token at) {
+        BasicTypeSymbol symbol = rootOf(target);
+        if (symbol == null) return;
+        changes.addChange(symbol);
+        if (!symbol.hasProtectedContents()) return;
+        if (symbol.isCaptured()) {
+            reportCaptured(symbol, at);
+            return;
+        }
+        if (symbol.holdsGlobal()) {
+            error(at, "`" + symbol.getName() + "` is " + (symbol.isGlobal() ? "a" : "the value of a") + " global `const`, so what is inside it cannot change",
+                "make it a `var` inside a function, and pass it to the functions that need it");
+            return;
+        }
+        warning(at, "`" + symbol.getName() + "` is a `const`, so what is inside it should not change",
+            "declare it with `var`; the next release of antroc makes this an error");
     }
 
     private TypePiece checkTernary(Ternary ternary, TypePiece expected) {
@@ -1606,13 +1932,18 @@ public final class TypeChecker {
         CallableTypeSymbol symbol;
 
         if (isSuper(call.getCallee())) return checkSuperCall(call);
+        if (call.isOnValue()) return checkValueCall(call, call.getCallee());
         if (call.getCallee() == null) {
             Symbol found = resolveName(name.getImage(), name);
             if (found instanceof GenericSymbol generic && generic.getDefinition() instanceof Function) {
                 return checkGenericCall(call, generic);
             }
+            if (found instanceof BasicTypeSymbol variable && (variable.getType() == null || variable.getType().is(Kind.FUNCTION))) {
+                return checkValueCall(call, new Variable(name));
+            }
             if (found instanceof CallableTypeSymbol function) {
                 symbol = function;
+                if (function != currentFunction && openFunctions.contains(function)) innerUses.add(new InnerUse(function, name));
             } else if (found != null) {
                 if (!(found instanceof InvalidSymbol)) error(name, "`" + name.getImage() + "` is not a function");
                 return checkArgumentsOnly(call);
@@ -1642,7 +1973,42 @@ public final class TypeChecker {
         }
 
         if (symbol == null) return checkArgumentsOnly(call);
+        if (symbol.getBinding() != null && symbol.getBinding().symbolName().equals("antro_empty_array")) return checkEmptyArray(call, symbol);
         return checkArguments(call, symbol);
+    }
+
+    /** `call: emptyArray<T>(limit)`, which no signature can describe. */
+    private TypePiece checkEmptyArray(Call call, CallableTypeSymbol symbol) {
+        TypePiece element = call.getTypeArguments().size() == 1 ? resolveType(call.getTypeArguments().get(0)) : null;
+        if (element == null) {
+            error(call.getIdentifier(), "`emptyArray` needs the type of the elements", "write it between `<` and `>`, as in `call: emptyArray<.int>(8)`");
+        }
+        if (element == null || element.isUnknown()) return checkArgumentsOnly(call);
+        return checkArguments(call, new CallableTypeSymbol(
+            symbol.getName(), symbol.getParameterTypes(), TypePiece.array(element, -1), false, null, null, symbol.getBinding()));
+    }
+
+    /** A call to whatever function a value stands for. */
+    private TypePiece checkValueCall(Call call, Expr value) {
+        Token name = call.getIdentifier();
+        TypePiece type = checkExpression(value, null);
+        if (type.isUnknown()) return checkArgumentsOnly(call);
+        if (!type.is(Kind.FUNCTION)) {
+            error(name, "this is `" + type + "`, which is not a function");
+            return checkArgumentsOnly(call);
+        }
+        BasicTypeSymbol variable = model.getVariable(value);
+        if (type.canBeNull()) {
+            String message = "this function can be null", advice = "compare it with `null` first";
+            if (value instanceof Variable && !variable.isGlobal()) {
+                model.setNullCheck(value, new SemanticModel.NullCheck(message, advice));
+            } else {
+                error(name, message, "copy it into a variable and compare that with `null` first");
+            }
+        }
+        model.setCalledValue(call, value);
+        String title = value instanceof Index ? "this function" : name.getImage();
+        return checkArguments(call, CallableTypeSymbol.onValue(title, type, value instanceof Variable ? variable.getFunction() : null));
     }
 
     private TypePiece checkArgumentsOnly(Call call) {
@@ -1667,8 +2033,21 @@ public final class TypeChecker {
             if (expected != null) {
                 requireAssignable(arguments.get(index), actual, expected, "argument " + (index + 1));
             }
+            if (symbol.getBinding() == null && !sendsMessage(symbol) && rootOf(arguments.get(index)) != null) {
+                changes.addArgument(symbol.getTarget() == null ? symbol : symbol.getTarget(), index, rootOf(arguments.get(index)), arguments.get(index).getAnchor(), unit.getFileName());
+            }
+        }
+        boolean isMethod = symbol.getRole() == CallableTypeSymbol.Role.METHOD || symbol.getRole() == CallableTypeSymbol.Role.TRAIT_METHOD;
+        if (isMethod && !sendsMessage(symbol) && rootOf(call.getCallee()) != null) {
+            changes.addObject(symbol, rootOf(call.getCallee()), call.getIdentifier(), unit.getFileName());
         }
         return symbol.getReturnType();
+    }
+
+    /** Whether a call can go to an actor, which works on copies of the arguments. */
+    private boolean sendsMessage(CallableTypeSymbol symbol) {
+        return symbol.getRole() == CallableTypeSymbol.Role.SPAWN
+            || (symbol.getReceiver() instanceof ImplementationSymbol implementation && implementation.isActor());
     }
 
     private CallableTypeSymbol resolveInModule(CompilationUnit.Import imported, Token name, String alias) {
@@ -1775,6 +2154,7 @@ public final class TypeChecker {
             }
         }
 
+        if (ARRAY_CHANGES.contains(call.getIdentifier().getImage())) checkContents(call.getCallee(), call.getIdentifier());
         checkArguments(call, new CallableTypeSymbol(
             call.getIdentifier().getImage(), parameters, result, false, null, null,
             new CallableTypeSymbol.RuntimeBinding(null, "array", false, true, false)
@@ -1962,6 +2342,9 @@ public final class TypeChecker {
                 model.setDeclaration(arm, known);
             }
 
+            if (arm.pattern() != null) {
+                checkDestructuring(arm.pattern());
+            }
             if (arm.body() != null) {
                 checkBlock(arm.body());
             } else {
@@ -2023,8 +2406,15 @@ public final class TypeChecker {
         if (type.isUnknown() || subject.isUnknown()) {
             if (arm.variant() == null || type.isUnknown()) return null;
         }
+        if (type.is(Kind.FUNCTION)) {
+            error(arm.token(), "a `match` cannot look for a function");
+            return null;
+        }
 
         BasicTypeSymbol symbol = new BasicTypeSymbol(match.getSubject().getIdentifier(), type, false, true, currentFunction);
+        /* @HINT: It is still the same variable, only its type is known better */
+        BasicTypeSymbol outer = model.getVariable(match.getSubject());
+        if (outer != null && outer.hasProtectedContents()) symbol.protectContents();
 
         if (arm.variant() != null) {
             EnumVariant variant = resolveVariant(type, arm.variant());
@@ -2180,7 +2570,19 @@ public final class TypeChecker {
         if (!written.dimensions().isEmpty()) {
             if (!actual.is(Kind.ARRAY)) return;
             List<Long> rest = written.dimensions().subList(0, written.dimensions().size() - 1);
-            match(generic, new TypeRef(written.name(), written.arguments(), rest, false), actual.getElementType(), found);
+            match(generic, new TypeRef(written.name(), written.arguments(), rest, false, written.signature(), written.group()), actual.getElementType(), found);
+            return;
+        }
+        if (written.group() != null) {
+            match(generic, written.group(), actual, found);
+            return;
+        }
+        if (written.signature() != null) {
+            if (!actual.is(Kind.FUNCTION) || actual.getSignature().parameters().size() != written.signature().parameters().size()) return;
+            for (int index = 0; index < written.signature().parameters().size(); index++) {
+                match(generic, written.signature().parameters().get(index), actual.getSignature().parameters().get(index), found);
+            }
+            if (written.signature().result() != null) match(generic, written.signature().result(), actual.getSignature().result(), found);
             return;
         }
         if (written.name().getType() == TokenType.TYPE_ARR && written.arguments().size() == 1) {
@@ -2203,6 +2605,19 @@ public final class TypeChecker {
         }
     }
 
+    /** The same for a function without a name, whose body can only be checked once all types are known. */
+    private void matchSignature(GenericSymbol generic, TypeRef written, Function actual, TypePiece[] found) {
+        TypeRef.Signature signature = written.signature();
+        if (signature == null || !written.dimensions().isEmpty() || signature.parameters().size() != actual.getParameters().size()) return;
+        for (int index = 0; index < actual.getParameters().size(); index++) {
+            TypeRef type = actual.getParameters().get(index).type();
+            if (type != null) match(generic, signature.parameters().get(index), resolveType(type), found);
+        }
+        if (signature.result() != null && actual.getReturnSignature().type() != null) {
+            match(generic, signature.result(), resolveType(actual.getReturnSignature().type()), found);
+        }
+    }
+
     private TypePiece withoutNull(TypePiece type) {
         if (!type.canBeNull() || type.isDynamic()) return type;
         return switch (type.getKind()) {
@@ -2210,6 +2625,8 @@ public final class TypeChecker {
             case STRUCT, ENUM -> type.getDeclaration().getType();
             case STRING -> TypePiece.STRING;
             case ERROR -> TypePiece.ERROR;
+            case FUNCTION -> TypePiece.function(type.getSignature().parameters(), type.getSignature().result(),
+                type.getSignature().ejects(), type.getSignature().effectful());
             default -> type;
         };
     }
@@ -2227,10 +2644,16 @@ public final class TypeChecker {
             for (boolean constants : new boolean[] { false, true }) {
                 for (int index = 0; index < count; index++) {
                     TypeRef written = function.getParameters().get(index).type();
+                    if (call.getArguments().get(index) instanceof AnonymousFunction) continue;
                     TypePiece actual = checkExpression(call.getArguments().get(index), null);
                     boolean isConstant = model.getConstant(call.getArguments().get(index)) != null;
                     if (written != null && isConstant == constants) match(generic, written, actual, found);
                 }
+            }
+        }
+        for (int index = 0; index < Math.min(call.getArguments().size(), function.getParameters().size()); index++) {
+            if (call.getArguments().get(index) instanceof AnonymousFunction argument && function.getParameters().get(index).type() != null) {
+                matchSignature(generic, function.getParameters().get(index).type(), argument.getFunction(), found);
             }
         }
         CallableTypeSymbol symbol = copyFunction(generic, java.util.Arrays.asList(found), call.getIdentifier());
@@ -2262,6 +2685,7 @@ public final class TypeChecker {
         copyOrigin = outerOrigin;
 
         CallableTypeSymbol symbol = result[0];
+        symbol.markCopy(generic.getName() + "<" + String.join(", ", types.stream().map(TypePiece::getUniqueName).toList()) + ">", generic.getHome());
         if (generic.getReceiver() != null) {
             symbol.asMember(CallableTypeSymbol.Role.METHOD, generic.getReceiver(), generic.getOwner());
         }
@@ -2483,6 +2907,7 @@ public final class TypeChecker {
             currentScope.define(variable);
             model.setDeclaration(function, variable);
             if (symbol.getRole() == CallableTypeSymbol.Role.METHOD) {
+                changes.addSelf(variable, symbol);
                 checkFunction(function, symbol);
             } else {
                 if (registerFunctions) model.addFunction(new SemanticModel.FunctionBody(symbol, function, null, unit, model));

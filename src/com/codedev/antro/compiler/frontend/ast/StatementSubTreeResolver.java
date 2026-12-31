@@ -117,10 +117,17 @@ public class StatementSubTreeResolver implements Stmt.Visitor<Void>, Expr.Visito
         walk(expr.getSubject());
         for (MatchArm arm : expr.getArms()) {
             walk(arm.literal());
+            walk(arm.pattern());
             walk(arm.value());
             walk(arm.body());
         }
         return null;
+    }
+
+    /** @HINT: Goes through `visitFunction`, so that whoever leaves out local functions leaves these out too. */
+    @Override
+    public Void visitAnonymousFunction(AnonymousFunction expr) {
+        return visitFunction(expr.getFunction());
     }
 
     @Override
@@ -132,6 +139,13 @@ public class StatementSubTreeResolver implements Stmt.Visitor<Void>, Expr.Visito
     @Override
     public Void visitVariableDeclaration(VariableDeclaration stmt) {
         for (Declarator declarator : stmt.getDeclarators()) walk(declarator.value());
+        return null;
+    }
+
+    @Override
+    public Void visitDestructuring(Destructuring stmt) {
+        walk(stmt.getSource());
+        for (Stmt part : stmt.getParts()) walk(part);
         return null;
     }
 

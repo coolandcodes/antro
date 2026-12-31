@@ -55,7 +55,10 @@ public final class FlowChecker {
 
     public void check() {
         for (MirFunction next : module.getFunctions().values()) {
-            if (next.getSource() == null) continue;
+            if (next.getSource() == null) {
+                new MoveChecker(next, new ControlFlowGraph(next), diagnostics, null).run();
+                continue;
+            }
             function = next;
             fileName = next.getSource().unit().getFileName();
             graph = new ControlFlowGraph(next);
@@ -64,6 +67,7 @@ public final class FlowChecker {
             checkMissingValues();
             checkAssignments();
             checkNulls();
+            new MoveChecker(next, graph, diagnostics, fileName).run();
             if (next.getSource().symbol().getRole() == CallableTypeSymbol.Role.INIT) checkInit();
             if (next.getSource().symbol().getRole() == CallableTypeSymbol.Role.ENTRY) checkEntry();
         }

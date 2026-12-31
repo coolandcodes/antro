@@ -1,0 +1,87 @@
+require: "sys.module/io";
+require: "errors.module";
+
+# Who has a value: moves, borrowed arguments, shared types, and copies of globals.
+
+struct Box { text .str, inner &.Box };
+struct Pair { left .Box, right .Box };
+enum Color { publ RED, publ BLUE };
+enum Shape { publ DOT (.Box), publ NONE };
+trait Shown { show (void) .str };
+impl Label on Shown { init ($text .str) void { publ |> text = $text; } publ |> self&: show (void) .str { retn self:text; } };
+
+const names .str[] = @{ "a" + 1, "b" + 2 };
+const corner = Box[text = "corner" + 0, inner = null];
+const both = Pair[left = Box[text = "l" + 0, inner = null], right = Box[text = "r" + 0, inner = null]];
+
+def: read(box .Box) .str { retn box:text; };
+def: pass(box .Box) .Box { retn box; };
+def: make(text .str) .Box { const box = Box[text = text + "!", inner = null]; retn box; };
+def: either(first .Box, second .Box, isFirst .bool) .Box { retn isFirst ? first : second; };
+def: grow(items .Box[]) void { call: items::push(Box[text = "grown", inner = null]); };
+
+begin: (void)
+  # An argument is borrowed, so the variable is still there
+  const box = call: make("one");
+  call: print((call: read(box)) + (call: read(box)));
+  const moved = box;
+  call: print(moved:text);
+
+  # A variable that gets a new value can be used again
+  var current = call: make("two");
+  var all .Box[] = @{ current };
+  current = call: make("three");
+  call: all::push(current);
+  call: grow(all);
+  for (item in all) { call: print(item:text); }
+
+  # One path moves, the other doesn't
+  var maybe = call: make("four");
+  if (call: all::length() > 2) { call: all::push(maybe); } else { call: print(maybe:text); }
+  call: print(call: all::length());
+
+  # In a loop, with a new value every turn
+  for (i in 0..3) {
+    const next = call: make("n" + i);
+    if (i == 1) { continue; }
+    call: all::push(next);
+  }
+  call: print(all[5]:text);
+
+  # Strings, enums without values, traits and `&` types are shared
+  const text = "sh" + 1;
+  const same = text;
+  const color = Color:RED;
+  const again = color;
+  const shown .Shown = call: Label::new("label" + 1);
+  const also = shown;
+  const link &.Box = call: make("link");
+  const other = link;
+  call: print(text + same + (color == again) + (call: shown::show()) + (call: also::show()));
+  if (link != null && other != null) { call: print(link:text + other:text); }
+
+  # A pattern moves what it takes
+  const { left, right } = Pair[left = call: make("x"), right = call: make("y")];
+  const chosen = call: either(left, right, false);
+  call: print(chosen:text + left:text);
+  const shape = Shape:DOT[call: make("dot")];
+  const inside = match (shape .Shape) { .Shape of DOT [dot] => dot, _ => call: make("none") };
+  call: print(inside:text);
+
+  # What comes from a global is a copy, unless it is a `const`
+  var copy = names;
+  call: copy::push("c" + 3);
+  copy[0] = "changed";
+  var mine = corner;
+  mine:text = "mine";
+  var part = both:left;
+  part:text = "part";
+  const view = names;
+  var third = view;
+  call: third::push("d");
+  var list .Box[] = @{ corner };
+  list[0]:text = "listed";
+  call: print(f"{copy} {names} {view} {third}");
+  call: print(corner:text + both:left:text + mine:text + part:text + list[0]:text);
+  call: print(call: read(call: pass(corner)));
+end;

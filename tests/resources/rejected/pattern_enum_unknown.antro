@@ -1,0 +1,10 @@
+# mode: dev
+# expect: cannot be taken apart with `[` and `]`
+require: "sys.module/io";
+struct User { id .int, name .str };
+enum Found { publ YES (.str), publ NO };
+begin: (void)
+  const user = User[id = 1, name = "a"];
+  const found = Found:NO;
+  const [text] = found;
+end;

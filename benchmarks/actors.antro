@@ -23,7 +23,7 @@ impl Bank on Actor {
 
   # Changes one struct and one element of a large array
   publ |> self&: medium (at .int, amount .int) void {
-    const account = self:accounts[at % 1000];
+    var account = self:accounts[at % 1000];
     account:balance += amount;
     account:moves++;
     self:table[at] += amount;
@@ -32,7 +32,7 @@ impl Bank on Actor {
   # Changes a hundred structs
   publ |> self&: large (amount .int) void {
     for (i in 0..100) {
-      const account = self:accounts[i * 7];
+      var account = self:accounts[i * 7];
       account:balance += amount;
     }
   }

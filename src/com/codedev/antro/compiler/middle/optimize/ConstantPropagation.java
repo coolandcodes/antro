@@ -145,7 +145,7 @@ final class ConstantPropagation {
         if (!(instruction instanceof Instruction.Store store) || !(store.address() instanceof Value.Slot slot) || escaping.contains(slot)) return;
         Value value = evaluate(store.value(), state);
         /* @HINT: Only constants: a temp of an earlier turn of a loop would be the wrong one */
-        if (value instanceof Value.Constant || value instanceof Value.Text || value instanceof Value.TypeInfo) {
+        if (value instanceof Value.Constant || value instanceof Value.Text || value instanceof Value.TypeInfo || value instanceof Value.FunctionObject) {
             state.values.put(slot, value);
         } else {
             state.values.remove(slot);
@@ -174,7 +174,7 @@ final class ConstantPropagation {
             return state.values.get(slot);
         }
         Value value = evaluate(instruction.result(), state);
-        return value instanceof Value.Constant || value instanceof Value.Text ? value : null;
+        return value instanceof Value.Constant || value instanceof Value.Text || value instanceof Value.FunctionObject ? value : null;
     }
 
     private void removeKnownNullChecks(ControlFlowGraph graph, Set<BasicBlock> reached) {

@@ -1,0 +1,9 @@
+# mode: dev
+# expect: `f` is `.fn(.str) void`, but this value is `<%IO> .fn(.str) void`
+require: "sys.module/io";
+require: "errors.module";
+begin: (void) void
+  const say = def <%IO> (x .str) void { call: print(x); };
+  const f .fn(.str) void = say;
+  call: f("a");
+end;

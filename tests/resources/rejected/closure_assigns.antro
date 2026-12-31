@@ -1,0 +1,9 @@
+# mode: dev
+# expect: `n` belongs to the function around this one, so it cannot change in here
+require: "sys.module/io";
+require: "errors.module";
+begin: (void) void
+  var n .int = 1;
+  const f = def (x .int) .int { n = x; retn n; };
+  call: print(call: f(1));
+end;

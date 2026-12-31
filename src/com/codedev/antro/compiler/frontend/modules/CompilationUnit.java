@@ -38,6 +38,11 @@ public final class CompilationUnit {
         this.program = program;
     }
 
+    /** Whether the file belongs to the standard library, which is part of the compiler. */
+    public boolean isStandard() {
+        return fileName.startsWith("<antro>/");
+    }
+
     public String getFileName() {
         return fileName;
     }

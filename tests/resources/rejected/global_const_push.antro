@@ -1,0 +1,6 @@
+# mode: dev
+# expect: `names` is a global `const`, so what is inside it cannot change
+const names .str[] = @{ "a" };
+begin: (void)
+  call: names::push("b");
+end;

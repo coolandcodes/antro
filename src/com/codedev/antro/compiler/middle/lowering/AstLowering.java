@@ -78,7 +78,7 @@ public final class AstLowering {
 
     private static final int ENUM_HEADER_FIELDS = 4; // @INFO: type, index, value, item name
 
-    private final MirModule module = new MirModule();
+    private MirModule module = new MirModule();
     private SemanticModel main;
     private SemanticModel model;
     private FunctionState current;
@@ -87,8 +87,16 @@ public final class AstLowering {
     private final Set<String> usedNames = new HashSet<>();
     private final Map<Object, TypeLayout> layouts = new IdentityHashMap<>();
     private final Map<BasicTypeSymbol, Value> places = new IdentityHashMap<>();
+    private final Set<BasicTypeSymbol> views = Collections.newSetFromMap(new IdentityHashMap<>()); // @INFO: a `const` that shares a global
     private final Deque<Runnable> helpers = new ArrayDeque<>(); // @INFO: functions that the compiler adds
     private final Map<String, String> helperNames = new HashMap<>();
+
+    // @INFO: Only for a program that is compiled in parts
+    private final Map<CallableTypeSymbol, SemanticModel.FunctionBody> bodies = new IdentityHashMap<>();
+    private final Set<CallableTypeSymbol> requested = Collections.newSetFromMap(new IdentityHashMap<>());
+    private List<CompilationUnit> units = List.of();
+    private boolean isPart = false;
+    private boolean isShared = false; // @INFO: the function that is lowered now is part of every file that uses it
 
     /** What the lowering keeps track of while it is inside a function. */
     private static final class FunctionState {
@@ -113,6 +121,10 @@ public final class AstLowering {
         private final Map<Value, Value.Slot> pooled = new HashMap<>();   // @INFO: new values and their owners
         private final Map<Value, Value> origins = new HashMap<>();       // @INFO: the same reference as another type
         private final Set<Value.Slot> captured = Collections.newSetFromMap(new IdentityHashMap<>());
+        private final Map<Value, VariableRead> reads = new HashMap<>();  // @INFO: values that came straight from a variable
+        private final Set<Value> globalParts = new HashSet<>();          // @INFO: values that belong to a global constant
+        private final Set<Value> argumentParts = new HashSet<>();        // @INFO: values that belong to an argument
+        private boolean isQuiet = false;                                 // @INFO: a variable can be used after this move
         private Set<BasicTypeSymbol> borrowed = Set.of();                // @INFO: parameters that never change
         private Set<BasicTypeSymbol> changing = Set.of();                // @INFO: variables that this statement changes
 
@@ -132,6 +144,8 @@ public final class AstLowering {
 
     /** A `defer` block, and the flag that tells whether the program came past it. */
     private record PendingDefer(Defer statement, Value.Slot flag) {}
+
+    private record VariableRead(Value.Slot slot, BasicTypeSymbol symbol, Token at) {}
 
     /** The owners that end with a block, or with a statement. */
     private record Scope(boolean isBlock, List<Value.Slot> owners) {}
@@ -178,10 +192,97 @@ public final class AstLowering {
                 : uniqueName("antro.fn." + units.indexOf(body.unit()) + "." + titleOf(body.symbol())));
         }
 
-        lowerConstants(units);
+        for (CompilationUnit unit : units) declareConstants(unit);
+        lowerConstants("antro.constants", units);
         for (SemanticModel.FunctionBody body : bodies) lowerFunction(body);
         while (!helpers.isEmpty()) helpers.poll().run();
         return module;
+    }
+
+    /* ============================
+       Parts
+    ============================ */
+
+    /**
+     * Get ready to lower every source file by itself, with `lowerPart`.
+     *
+     * @return false when that is not possible, because two functions have the
+     * same name; `lower` still works then.
+     */
+    public boolean prepareParts(List<CompilationUnit> units, SemanticModel semanticModel) {
+        this.units = units;
+        main = model = semanticModel;
+        isPart = true;
+        for (SemanticModel.FunctionBody body : main.getFunctions()) {
+            if (body.mainBlock() != null && body.unit() != units.get(units.size() - 1)) continue;
+            String name = body.mainBlock() != null ? "antro.begin" : "antro.fn." + body.symbol().getUniqueName();
+            if (!usedNames.add(name)) return false;
+            names.put(body.symbol(), name);
+            bodies.put(body.symbol(), body);
+        }
+        for (CompilationUnit unit : units) declareConstants(unit);
+        return true;
+    }
+
+    /**
+     * Lower one source file. What has no home in a single file, such as a copy
+     * of a generic function, becomes a part of every file that uses it.
+     */
+    public MirModule lowerPart(CompilationUnit unit) {
+        startPart();
+        lowerConstants("antro.constants." + unit.getFileName(), List.of(unit));
+        for (SemanticModel.FunctionBody body : main.getFunctions()) {
+            if (names.containsKey(body.symbol()) && !body.symbol().isCopy() && homeOf(body) == unit) lowerFunction(body);
+        }
+        while (!helpers.isEmpty()) helpers.poll().run();
+        return module;
+    }
+
+    /** The part that starts the program: it sets the constants of every file up, a required file first. */
+    public MirModule lowerStart() {
+        startPart();
+        startFunction(helperBody("constants", TypePiece.VOID, false, units.get(0)),
+            new MirFunction("antro.constants", List.of(), MirType.VOID, null).export(), false);
+        for (CompilationUnit unit : units) {
+            String name = "antro.constants." + unit.getFileName();
+            call(name, MirType.VOID, List.of(), null);
+            checkPanic(name);
+        }
+        finishFunction();
+        return module;
+    }
+
+    private void startPart() {
+        module = new MirModule();
+        module.markPart();
+        if (usesActors(main)) module.markActorsUsed();
+        helperNames.clear();
+        requested.clear();
+        usedNames.clear();
+        model = main;
+    }
+
+    /** @HINT: Every part has to know this from the start, so it counts when a program could start an actor. */
+    public static boolean usesActors(SemanticModel model) {
+        return model.getImplementations().stream().anyMatch(ImplementationSymbol::isActor);
+    }
+
+    private CompilationUnit homeOf(SemanticModel.FunctionBody body) {
+        CallableTypeSymbol outside = body.symbol();
+        while (outside.getEnclosing() != null) outside = outside.getEnclosing();
+        return outside.getReceiver() instanceof ImplementationSymbol self ? self.getUnit() : body.unit();
+    }
+
+    /** The name of a function that the code uses. A shared one is lowered for this part too. */
+    private String nameOf(CallableTypeSymbol symbol) {
+        if (isPart && symbol.isCopy() && requested.add(symbol)) {
+            helpers.add(() -> {
+                isShared = true;
+                lowerFunction(bodies.get(symbol));
+                isShared = false;
+            });
+        }
+        return names.get(symbol);
     }
 
     private String titleOf(CallableTypeSymbol symbol) {
@@ -195,28 +296,28 @@ public final class AstLowering {
         return name;
     }
 
-    /** Give the `const` values of the global scope their value, in order, before `begin` runs. */
-    private void lowerConstants(List<CompilationUnit> units) {
-        SemanticModel.FunctionBody nowhere = helperBody("constants", TypePiece.VOID, false, units.get(0));
-        startFunction(nowhere, new MirFunction("antro.constants", List.of(), MirType.VOID, null).export(), false);
-
-        for (CompilationUnit unit : units) {
-            current.function.getSequences().clear();
-            for (Stmt definition : unit.getProgram().getDefinitions()) {
-                if (!(definition instanceof VariableDeclaration declaration)) continue;
-                for (Declarator declarator : declaration.getDeclarators()) {
-                    BasicTypeSymbol symbol = model.getDeclaration(declarator);
-                    Value.Global global = new Value.Global(symbol, mirType(symbol.getType()));
-                    module.getGlobals().add(global);
-                    places.put(symbol, global);
-                }
+    private void declareConstants(CompilationUnit unit) {
+        for (Stmt definition : unit.getProgram().getDefinitions()) {
+            if (!(definition instanceof VariableDeclaration declaration)) continue;
+            for (Declarator declarator : declaration.getDeclarators()) {
+                BasicTypeSymbol symbol = model.getDeclaration(declarator);
+                String name = "antro.const." + unit.getFileName() + ":" + symbol.getName();
+                places.put(symbol, new Value.Global(symbol, mirType(symbol.getType()), name));
             }
         }
+    }
+
+    /** Give the `const` values of the global scope their value, in order, before `begin` runs. */
+    private void lowerConstants(String name, List<CompilationUnit> units) {
+        SemanticModel.FunctionBody nowhere = helperBody("constants", TypePiece.VOID, false, units.get(0));
+        startFunction(nowhere, new MirFunction(name, List.of(), MirType.VOID, null).export(), false);
+
         for (CompilationUnit unit : units) {
             for (Stmt definition : unit.getProgram().getDefinitions()) {
                 if (!(definition instanceof VariableDeclaration declaration)) continue;
                 for (Declarator declarator : declaration.getDeclarators()) {
                     BasicTypeSymbol symbol = model.getDeclaration(declarator);
+                    module.getGlobals().add((Value.Global) places.get(symbol));
                     Value value = take(emitAs(declarator.value(), symbol.getType()), symbol.getType());
                     store(value, places.get(symbol));
                 }
@@ -258,10 +359,14 @@ public final class AstLowering {
         startFunction(body, function, isMain);
         if (body.function() != null) {
             int first = 0;
-            if (symbol.getRole() != Role.FUNCTION) {
+            if (symbol.getRole() == Role.CLOSURE) {
+                unpackEnvironment(symbol, function.getParameters().get(0));
+                first = 1;
+            } else if (symbol.getRole() != Role.FUNCTION) {
                 BasicTypeSymbol self = model.getDeclaration(body.function());
                 function.getNeverNull().add(function.getParameters().get(0));
                 store(function.getParameters().get(0), newSlot(self));
+                current.borrowed.add(self);
                 first = 1;
             }
             Set<BasicTypeSymbol> changed = changedIn(body.function().getBody());
@@ -273,8 +378,12 @@ public final class AstLowering {
                 /* @HINT: The caller keeps the argument alive, so only count it when the function changes the variable */
                 if (isManaged(parameter.getType()) && changed.contains(parameter)) {
                     Value.Slot slot = own(newSlot(parameter));
-                    emit(new Instruction.Retain(value));
-                    store(value, slot);
+                    if (canChange(parameter.getType())) {
+                        store(copy(value, parameter.getType(), "antro_own"), slot);
+                    } else {
+                        emit(new Instruction.Retain(value));
+                        store(value, slot);
+                    }
                 } else {
                     current.borrowed.add(parameter);
                     store(value, newSlot(parameter));
@@ -288,6 +397,18 @@ public final class AstLowering {
         }
         finishFunction();
         model = main;
+    }
+
+    /** What a closure keeps never changes, and lives as long as the closure does, so its variables only borrow it. */
+    private void unpackEnvironment(CallableTypeSymbol symbol, Value.Temp environment) {
+        current.function.getNeverNull().add(environment);
+        int index = 2;
+        for (Map.Entry<BasicTypeSymbol, BasicTypeSymbol> capture : symbol.getCaptures().entrySet()) {
+            BasicTypeSymbol variable = capture.getValue();
+            Value value = load(fieldAddress(closureLayout(symbol), environment, index++), mirType(variable.getType()));
+            current.borrowed.add(variable);
+            store(markNeverNull(value, variable.getType()), newSlot(variable));
+        }
     }
 
     /** The code after the last statement: fine without a return type, and a mistake with one. */
@@ -304,6 +425,7 @@ public final class AstLowering {
 
     private void startFunction(SemanticModel.FunctionBody body, MirFunction function, boolean isMain) {
         module.add(function);
+        if (isShared) function.markShared();
         current = new FunctionState(body, function, isMain);
         current.borrowed = Collections.newSetFromMap(new IdentityHashMap<>());
         current.scopes.add(new Scope(true, new ArrayList<>()));
@@ -311,7 +433,7 @@ public final class AstLowering {
         current.exitBlock = newBlock("exit");
 
         TypePiece result = body.symbol().getReturnType();
-        if (!result.is(Kind.VOID)) current.resultSlot = newSlot(mirType(result), "result");
+        if (!result.is(Kind.VOID)) noteText(current.resultSlot = newSlot(mirType(result), "result"), result);
         current.errorSlot = newSlot(MirType.POINTER, "error");
         current.panicSlot = newSlot(MirType.POINTER, "panic");
     }
@@ -468,7 +590,7 @@ public final class AstLowering {
                     if (isManaged(symbol.getType())) {
                         ownInBlock(slot);
                         Value value = declarator.value() == null ? zero(slot.content())
-                            : take(emitAs(declarator.value(), symbol.getType()), symbol.getType());
+                            : takeInitial(emitAs(declarator.value(), symbol.getType()), symbol);
                         /* @HINT: In a loop, the variable can still have the value of the turn before */
                         assign(value, slot, null);
                     } else if (declarator.value() != null) {
@@ -477,6 +599,7 @@ public final class AstLowering {
                     if (declarator.value() == null) emit(new Instruction.Declare(slot));
                 }
             }
+            case Destructuring pattern -> lowerDestructuring(pattern);
             case ExpressionSet set -> set.getExpressions().forEach(this::emitUnused);
             case FieldDefinition field -> {
                 Slot slot = model.getSlot(field);
@@ -554,7 +677,16 @@ public final class AstLowering {
             case Invariants guard -> lowerStatements(guard.getBody());
             case Pause pause -> lowerPause(pause);
             case Synchronize sync -> lowerSynchronize(sync);
-            case Function function -> { } // @HINT: lowered on its own, like every function
+            case Function function -> {
+                /* @HINT: The code is lowered on its own, like that of every function; only an environment is made here */
+                CallableTypeSymbol symbol = model.getLocalFunction(function);
+                if (symbol == null || symbol.getCaptures().isEmpty()) return;
+                Value.Slot slot = newSlot(model.getDeclaration(function));
+                if (current.declaredInDefer != null) current.declaredInDefer.add(model.getDeclaration(function));
+                ownInBlock(slot);
+                TypePiece type = model.getDeclaration(function).getType();
+                assign(take(makeClosure(symbol), type), slot, null);
+            }
             case Struct struct -> { }
             case Enumeration enumeration -> { }
             case Trait trait -> { }
@@ -562,6 +694,30 @@ public final class AstLowering {
                 "code generation for " + statement.getClass().getSimpleName() + " is not supported yet"
             );
         }
+    }
+
+    private boolean takesAffine(Stmt part) {
+        if (part instanceof Destructuring inner) return inner.getParts().stream().anyMatch(this::takesAffine);
+        TypePiece type = model.getDeclaration(((VariableDeclaration) part).getDeclarators().get(0)).getType();
+        return isAffine(type);
+    }
+
+    private void lowerDestructuring(Destructuring pattern) {
+        /* @HINT: Numbers and strings are only read, so a pattern that takes nothing else leaves the variable as it is */
+        boolean outer = current.isQuiet;
+        current.isQuiet = pattern.getParts().stream().noneMatch(this::takesAffine);
+        lowerStatement(pattern.getSource());
+        current.isQuiet = outer;
+        BasicTypeSymbol source = model.getDeclaration(pattern.getSource().getDeclarators().get(0));
+
+        if (pattern.isArray() && source.getType().is(Kind.ARRAY)) {
+            int count = pattern.getNames().size();
+            Value length = callRuntime("antro_arr_length", MirType.I32, load(places.get(source)));
+            boolean isExact = pattern.getRest() == null;
+            panicWhen(compare(isExact ? CompareOperator.NE : CompareOperator.SLT, length, int32(count)),
+                "the array does not have " + (isExact ? "exactly " : "at least ") + count + " value(s), which is what the pattern takes", pattern.getAnchor());
+        }
+        for (Stmt part : pattern.getParts()) lowerStatement(part);
     }
 
     /** Only what has a value when the program comes past a `defer` is sure to have one when it runs. */
@@ -576,16 +732,27 @@ public final class AstLowering {
 
             @Override
             public Void visitVariable(Variable expr) {
-                BasicTypeSymbol symbol = model.getVariable(expr);
-                if (symbol != null && !inside.contains(symbol) && places.get(symbol) instanceof Value.Slot slot) {
-                    emit(new Instruction.Capture(slot, expr.getAnchor()));
-                    current.captured.add(slot); // @HINT: it has to live until the end of the function
-                }
+                note(model.getVariable(expr), expr.getAnchor());
                 return null;
             }
 
             @Override
+            public Void visitCall(Call expr) {
+                if (model.getCalledValue(expr) instanceof Variable function) visitVariable(function);
+                return super.visitCall(expr);
+            }
+
+            private void note(BasicTypeSymbol symbol, Token at) {
+                if (symbol != null && !inside.contains(symbol) && places.get(symbol) instanceof Value.Slot slot) {
+                    emit(new Instruction.Capture(slot, at));
+                    current.captured.add(slot); // @HINT: it has to live until the end of the function
+                }
+            }
+
+            @Override
             public Void visitFunction(Function stmt) {
+                CallableTypeSymbol symbol = model.getLocalFunction(stmt);
+                if (symbol != null) symbol.getCaptures().forEach((outer, copy) -> note(outer, copy.getToken()));
                 return null;
             }
         }.visitBlock(defer.getBody());
@@ -741,7 +908,7 @@ public final class AstLowering {
         BasicBlock start = newBlock("each.start");
         if (isArray) {
             Value address = callRuntime("antro_arr_at", MirType.POINTER, array, position, new Value.PlainText(position(loop.getToken())));
-            Value element = load(address, mirType(itemType));
+            Value element = noteText(load(address, mirType(itemType)), itemType);
             if (isManaged(itemType)) {
                 emit(new Instruction.Retain(element));
                 assign(element, item, null);
@@ -801,20 +968,8 @@ public final class AstLowering {
 
     private void returnValue(Expr expression, TypePiece type) {
         Value value = emitAs(expression, type);
-        if (!isManaged(type)) {
-            store(value, current.resultSlot);
-            return;
-        }
         /* @HINT: A variable that is returned ends here, so it can hand its value over */
-        BasicTypeSymbol symbol = expression instanceof Variable variable ? model.getVariable(variable) : null;
-        if (symbol != null && isManaged(symbol.getType()) && places.get(symbol) instanceof Value.Slot slot
-                && !current.borrowed.contains(symbol) && !current.captured.contains(slot) && !isSelf(expression)
-                && !current.pooled.containsKey(value) && model.getConstant(expression) == null) {
-            store(zero(slot.content()), slot);
-        } else {
-            value = take(value, type);
-        }
-        assign(value, current.resultSlot, null);
+        if (isManaged(type)) assign(take(value, type), current.resultSlot, null); else store(value, current.resultSlot);
     }
 
     private void leaveWith(Expr value, ValueTarget target) {
@@ -861,7 +1016,7 @@ public final class AstLowering {
         if (type == null) return false;
         if (type.isDynamic()) return !type.is(Kind.ANY_NUMBER);
         return switch (type.getKind()) {
-            case STRING, ARRAY, STRUCT, ENUM, ERROR, ERROR_CONTEXT -> true;
+            case STRING, ARRAY, STRUCT, ENUM, ERROR, ERROR_CONTEXT, FUNCTION -> true;
             default -> false;
         };
     }
@@ -886,6 +1041,8 @@ public final class AstLowering {
     private Value pool(Value value, TypePiece type) {
         if (value == null || !isManaged(type) || !(value instanceof Value.Temp) || current.pooled.containsKey(value)) return value;
         Value.Slot slot = own(newSlot(value.type(), "temp"));
+        noteText(value, type);
+        noteText(slot, type);
         store(value, slot);
         current.pooled.put(value, slot);
         return value;
@@ -898,16 +1055,97 @@ public final class AstLowering {
         return pool(value, type);
     }
 
-    /** Get a reference that is there to be stored: that of a new value, or else another one. */
+    /** Get a reference that is there to be stored: that of a new value or of a variable, or else another one. */
     private Value take(Value value, TypePiece type) {
         if (value == null || !isManaged(type) || !(value instanceof Value.Temp)) return value;
         for (Value next = value; next != null; next = current.origins.get(next)) {
+            if (current.globalParts.contains(next)) return copy(value, type, "antro_clone");
+            /* @HINT: An argument can be a global constant too, which only shows when the program runs */
+            if (current.argumentParts.contains(next)) return copy(value, type, "antro_own");
+        }
+        return takeAsIs(value);
+    }
+
+    private Value takeAsIs(Value value) {
+        for (Value next = value; next != null; next = current.origins.get(next)) {
             Value.Slot owner = current.pooled.remove(next);
-            if (owner == null) continue;
-            store(zero(owner.content()), owner);
-            return value;
+            if (owner != null) {
+                store(zero(owner.content()), owner);
+                return value;
+            }
+            VariableRead read = current.reads.remove(next);
+            if (read != null) {
+                boolean isAffine = !current.isQuiet && isAffine(read.symbol().getType()) && !read.symbol().getName().startsWith("$");
+                emit(new Instruction.Take(value, (Value.Temp) next, read.slot(), read.at(), isAffine));
+                return value;
+            }
         }
         emit(new Instruction.Retain(value));
+        return value;
+    }
+
+    /** The first value of a variable. A `const` never changes, so it can share the value of a global. */
+    private Value takeInitial(Value value, BasicTypeSymbol symbol) {
+        if (symbol.isMutable() || !(value instanceof Value.Temp)) return take(value, symbol.getType());
+        for (Value next = value; next != null; next = current.origins.get(next)) {
+            if (!current.globalParts.contains(next)) continue;
+            views.add(symbol);
+            return takeAsIs(value);
+        }
+        return takeAsIs(value);
+    }
+
+    /** Global constants never change, so what is stored somewhere else has to be a copy. */
+    private Value copy(Value value, TypePiece type, String function) {
+        if (type.isDynamic()) {
+            Value.Slot slot = (Value.Slot) spill(value);
+            callRuntime(function + "_any", MirType.VOID, slot);
+            return load(slot);
+        }
+        return callRuntime(function, MirType.POINTER, value, int32(tagOf(type)));
+    }
+
+    /**
+     * Whether a value has one owner. Everything else that is managed is shared:
+     * strings and errors, dynamic values, traits, actors, and `&` types.
+     */
+    private boolean isAffine(TypePiece type) {
+        if (type.isDynamic() || type.canBeNull()) return false;
+        return switch (type.getKind()) {
+            case ARRAY -> true;
+            case STRUCT -> !(type.getDeclaration() instanceof TraitSymbol)
+                && !(type.getDeclaration() instanceof ImplementationSymbol self && self.isActor());
+            /* @HINT: An enum whose items hold nothing is no more than a number */
+            case ENUM -> type.getDeclaration().getVariants().values().stream().anyMatch(variant -> !variant.types().isEmpty());
+            default -> false;
+        };
+    }
+
+    /** Whether a value can change, so that it matters who else has it. */
+    private boolean canChange(TypePiece type) {
+        return type.isDynamic() || type.is(Kind.ARRAY) || type.is(Kind.STRUCT) || type.is(Kind.ENUM);
+    }
+
+    private void noteOwner(Value value, BasicTypeSymbol owner) {
+        if (owner.isGlobal() || views.contains(owner) || (owner.isCaptured()
+                && !(owner.getType().getDeclaration() instanceof ImplementationSymbol captured && captured.isActor()))) {
+            current.globalParts.add(value);
+        } else if (current.borrowed.contains(owner)
+                && !(owner.getType().getDeclaration() instanceof ImplementationSymbol self && self.isActor())) {
+            current.argumentParts.add(value);
+        }
+    }
+
+    private Value notePart(Value value, Expr target, TypePiece type) {
+        if (!canChange(type)) return value;
+        Expr owner = target;
+        while (model.getVariable(owner) == null) {
+            if (owner instanceof FieldAccess access) owner = access.getTarget();
+            else if (owner instanceof Index index) owner = index.getTarget();
+            else return value;
+        }
+        BasicTypeSymbol root = model.getVariable(owner);
+        noteOwner(value, root);
         return value;
     }
 
@@ -926,6 +1164,7 @@ public final class AstLowering {
     /** A slot for the result of an expression with more than one way through it. */
     private Value.Slot newChoice(TypePiece type, String name) {
         Value.Slot slot = newSlot(mirType(type), name);
+        noteText(slot, type);
         return isManaged(type) ? own(slot) : slot;
     }
 
@@ -1135,7 +1374,8 @@ public final class AstLowering {
 
     /** @INFO: -1 stands for elements that carry their own tag */
     private int tagOf(TypePiece type) {
-        return type.isDynamic() ? -1 : type.getKind().ordinal();
+        /* @HINT: For the runtime, a function is a struct with its code and its environment */
+        return type.isDynamic() ? -1 : type.is(Kind.FUNCTION) ? Kind.STRUCT.ordinal() : type.getKind().ordinal();
     }
 
     private Value asText(Operand operand) {
@@ -1156,6 +1396,9 @@ public final class AstLowering {
         Object constant = model.getConstant(expression);
         if (constant != null) return constantAs(constant, model.getType(expression), model.getType(expression));
 
+        CallableTypeSymbol function = model.getFunctionValue(expression);
+        if (function != null) return functionValue(function, expression instanceof AnonymousFunction);
+
         return switch (expression) {
             case Literal literal -> int64(0); // @HINT: only `null` is left; its type comes from `convert`
             case Variable variable -> readVariable(model.getVariable(variable), variable.getAnchor());
@@ -1173,7 +1416,7 @@ public final class AstLowering {
                 EnumVariant variant = model.getVariant(index);
                 if (variant != null) yield emitVariant(variant, List.of(new FieldInit(null, index.getPosition())));
                 TypePiece type = model.getType(index);
-                yield share(markNeverNull(load(place(index).address(), mirType(type)), type), type);
+                yield notePart(share(markNeverNull(load(place(index).address(), mirType(type)), type), type), index, type);
             }
             case Unary unary -> emitUnary(unary);
             case Binary binary -> emitBinary(binary);
@@ -1211,6 +1454,48 @@ public final class AstLowering {
         };
     }
 
+    private Value functionValue(CallableTypeSymbol symbol, boolean isNew) {
+        if (symbol.getRole() != Role.CLOSURE) return new Value.FunctionObject(standInFor(symbol));
+        /* @HINT: Its name inside itself stands for the value that it was called through */
+        return isNew ? makeClosure(symbol) : neverNull(current.function.getParameters().get(0));
+    }
+
+    /** Put the code of a function and what it uses of the function around it into one value. */
+    private Value makeClosure(CallableTypeSymbol symbol) {
+        if (symbol.getCaptures().isEmpty()) return new Value.FunctionObject(nameOf(symbol));
+
+        List<Value> values = new ArrayList<>();
+        for (Map.Entry<BasicTypeSymbol, BasicTypeSymbol> capture : symbol.getCaptures().entrySet()) {
+            boolean isSelf = current.body.function() != null && capture.getKey() == model.getDeclaration(current.body.function());
+            if (isSelf && current.body.symbol().getRole() == Role.INIT) emit(new Instruction.Mark("use self", capture.getValue().getToken()));
+            values.add(readVariable(capture.getKey(), capture.getValue().getToken()));
+        }
+        TypeLayout layout = closureLayout(symbol);
+        Value closure = allocate(layout, new Value.TypeInfo(layout));
+        store(new Value.FunctionAddress(nameOf(symbol)), fieldAddress(layout, closure, 1));
+        int index = 0;
+        for (BasicTypeSymbol variable : symbol.getCaptures().keySet()) {
+            store(take(values.get(index), variable.getType()), fieldAddress(layout, closure, index + 2));
+            index++;
+        }
+        return closure;
+    }
+
+    /** A function that is called like one with an environment, and passes everything on to a plain function. */
+    private String standInFor(CallableTypeSymbol symbol) {
+        return helper("antro.value." + nameOf(symbol), name -> {
+            SemanticModel.FunctionBody body = helperBody(name, symbol.getReturnType(), symbol.canEject(), main.getFunctions().get(0).unit());
+            List<MirType> parameters = new ArrayList<>(List.of(MirType.POINTER));
+            parameters.addAll(parameterTypesOf(symbol));
+            MirFunction function = new MirFunction(name, parameters, returnTypeOf(symbol.getReturnType(), symbol.canEject()), null);
+            startFunction(body, function, false);
+            CallResult result = callDirect(symbol, null, List.copyOf(function.getParameters().subList(1, parameters.size())), null);
+            if (result.value() != null) store(result.value(), current.resultSlot);
+            if (result.error() != null) store(result.error(), current.errorSlot);
+            finishFunction();
+        });
+    }
+
     private Value readVariable(BasicTypeSymbol symbol, Token at) {
         Value place = places.get(symbol);
         MirType type = mirType(symbol.getType());
@@ -1219,7 +1504,12 @@ public final class AstLowering {
         Value.Temp result = current.function.newTemp(type);
         emit(new Instruction.Load(result, place, at, isChecked));
         markNeverNull(result, symbol.getType());
-        return current.changing.contains(symbol) ? share(result, symbol.getType()) : result;
+        if (canChange(symbol.getType())) noteOwner(result, symbol);
+        if (current.changing.contains(symbol)) return share(result, symbol.getType());
+        if (isManaged(symbol.getType()) && place instanceof Value.Slot slot && !current.borrowed.contains(symbol)) {
+            current.reads.put(result, new VariableRead(slot, symbol, at));
+        }
+        return result;
     }
 
     private Value emitFieldAccess(FieldAccess access) {
@@ -1241,7 +1531,7 @@ public final class AstLowering {
             };
         }
         TypePiece type = model.getType(access);
-        return share(markNeverNull(load(place(access).address(), mirType(type)), type), type);
+        return notePart(share(markNeverNull(load(place(access).address(), mirType(type)), type), type), access, type);
     }
 
     private void checkNull(Value pointer, TypePiece type, Token at) {
@@ -1333,7 +1623,7 @@ public final class AstLowering {
 
     private boolean isSelf(Expr expression) {
         return expression instanceof Variable variable && current.body.function() != null
-            && current.body.symbol().getRole() != Role.FUNCTION
+            && current.body.symbol().getRole() != Role.FUNCTION && current.body.symbol().getRole() != Role.CLOSURE
             && model.getVariable(variable) != null && model.getVariable(variable) == model.getDeclaration(current.body.function());
     }
 
@@ -1612,6 +1902,11 @@ public final class AstLowering {
             checkNull(self, model.getType(call.getCallee()), call.getIdentifier());
             noteUse(call.getCallee(), null, call.getIdentifier());
         }
+        if (symbol.getRole() == Role.VALUE) {
+            Expr function = model.getCalledValue(call);
+            self = emitAs(function, model.getType(function));
+        }
+        if (symbol.getRole() == Role.CLOSURE) self = neverNull(current.function.getParameters().get(0)); // @HINT: it calls itself
         List<Value> arguments = new ArrayList<>();
         for (int index = 0; index < symbol.getArity(); index++) {
             Expr argument = call.getArguments().get(index);
@@ -1624,7 +1919,8 @@ public final class AstLowering {
         }
 
         CallResult result = switch (symbol.getRole()) {
-            case FUNCTION, INIT, ENTRY -> callDirect(symbol, self, arguments, call.getIdentifier());
+            case FUNCTION, INIT, ENTRY, CLOSURE -> callDirect(symbol, self, arguments, call.getIdentifier());
+            case VALUE -> callValue(symbol, self, arguments, call.getIdentifier());
             case METHOD -> callMethod(symbol, self, arguments, isSelf, call.getIdentifier());
             case TRAIT_METHOD -> callNamed(traitDispatch(symbol), symbol, self, arguments, call.getIdentifier());
             case CREATE -> create(symbol, arguments, call.getIdentifier());
@@ -1645,7 +1941,7 @@ public final class AstLowering {
 
     /** @INFO: The functions from here to `spawn` return values that have no owner yet. */
     private CallResult callDirect(CallableTypeSymbol symbol, Value self, List<Value> arguments, Token at) {
-        return callNamed(names.get(symbol), symbol, self, arguments, at);
+        return callNamed(nameOf(symbol), symbol, self, arguments, at);
     }
 
     private CallResult callNamed(String name, CallableTypeSymbol symbol, Value self, List<Value> arguments, Token at) {
@@ -1653,6 +1949,24 @@ public final class AstLowering {
         if (self != null) all.add(0, self);
         Value result = call(name, returnTypeOf(symbol.getReturnType(), symbol.canEject()), all, at);
         checkPanic(name);
+        return resultOf(symbol, result);
+    }
+
+    /** Call whatever function a value stands for. The value itself is the environment, and has the address of the code. */
+    private CallResult callValue(CallableTypeSymbol symbol, Value function, List<Value> arguments, Token at) {
+        if (symbol.getTarget() != null) return callNamed(nameOf(symbol.getTarget()), symbol, function, arguments, at);
+
+        MirType type = returnTypeOf(symbol.getReturnType(), symbol.canEject());
+        List<Value> all = new ArrayList<>(List.of(function));
+        all.addAll(arguments);
+        Value code = load(fieldAddress(TypeLayout.PLAIN_FUNCTION, function, 1), MirType.POINTER);
+        Value.Temp result = type.equals(MirType.VOID) ? null : newTemp(type);
+        emit(new Instruction.CallValue(result, code, type, List.copyOf(all), at));
+        checkPanic(Instruction.CallValue.NAME);
+        return resultOf(symbol, result);
+    }
+
+    private CallResult resultOf(CallableTypeSymbol symbol, Value result) {
         if (!symbol.canEject()) return new CallResult(result, null);
         if (symbol.getReturnType().is(Kind.VOID)) return new CallResult(null, result);
         return new CallResult(extract(result, 0), extract(result, 1));
@@ -1726,7 +2040,7 @@ public final class AstLowering {
             return load(slot);
         }
         return switch (type.getKind()) {
-            case STRING, ARRAY, STRUCT, ENUM, ERROR, ERROR_CONTEXT ->
+            case STRING, ARRAY, STRUCT, ENUM, ERROR, ERROR_CONTEXT, FUNCTION ->
                 callRuntime("antro_copy", MirType.POINTER, value, int32(type.is(Kind.ERROR_CONTEXT) ? Kind.ERROR.ordinal() : tagOf(type)));
             default -> value;
         };
@@ -1734,7 +2048,7 @@ public final class AstLowering {
 
     /** The function that runs in the actor when the message arrives: it unpacks the message and makes the call. */
     private String handlerOf(CallableTypeSymbol symbol) {
-        return helper("antro.handle." + names.get(symbol), name -> {
+        return helper("antro.handle." + nameOf(symbol), name -> {
             SemanticModel.FunctionBody body = helperBody(name, TypePiece.VOID, true, main.getFunctions().get(0).unit());
             MirFunction function = new MirFunction(name, List.of(MirType.POINTER, MirType.POINTER), MirType.POINTER, null).export();
             startFunction(body, function, false);
@@ -1819,7 +2133,7 @@ public final class AstLowering {
     /** `Name::spawn(...)`: start an actor and wait until its `init` and `entry` are done. */
     private CallResult spawn(CallableTypeSymbol symbol, List<Value> arguments, Token at) {
         ImplementationSymbol self = (ImplementationSymbol) symbol.getReceiver();
-        String handler = helper("antro.start." + self.getName(), name -> {
+        String handler = helper("antro.start." + titleOf(self), name -> {
             SemanticModel.FunctionBody body = helperBody(name, TypePiece.VOID, true, self.getUnit());
             MirFunction function = new MirFunction(name, List.of(MirType.POINTER, MirType.POINTER), MirType.POINTER, null).export();
             startFunction(body, function, false);
@@ -1849,6 +2163,10 @@ public final class AstLowering {
         return main.getImplementations().stream().filter(one -> one.findMissing(trait) == null).toList();
     }
 
+    private String titleOf(ComplexTypeSymbol type) {
+        return isPart ? type.getUniqueName() : type.getName();
+    }
+
     /** Add a function to the program once, after the current one is done. */
     private String helper(String wanted, java.util.function.Consumer<String> build) {
         String known = helperNames.get(wanted);
@@ -1857,7 +2175,9 @@ public final class AstLowering {
         helperNames.put(wanted, name);
         helpers.add(() -> {
             model = main;
+            isShared = true;
             build.accept(name);
+            isShared = false;
         });
         return name;
     }
@@ -1869,7 +2189,7 @@ public final class AstLowering {
      */
     private String traitDispatch(CallableTypeSymbol wanted) {
         TraitSymbol trait = (TraitSymbol) wanted.getReceiver();
-        return helper("antro.trait." + trait.getName() + "." + wanted.getName(), name -> {
+        return helper("antro.trait." + titleOf(trait) + "." + wanted.getName(), name -> {
             SemanticModel.FunctionBody body = helperBody(name, wanted.getReturnType(), wanted.canEject(), main.getFunctions().get(0).unit());
             MirFunction function = new MirFunction(
                 name, parameterTypesOf(wanted), returnTypeOf(wanted.getReturnType(), wanted.canEject()), null
@@ -1891,7 +2211,7 @@ public final class AstLowering {
 
     /** The function that finds the address of a field that a trait asks for. */
     private String traitField(TraitSymbol trait, String field) {
-        return helper("antro.trait." + trait.getName() + ":" + field, name -> {
+        return helper("antro.trait." + titleOf(trait) + ":" + field, name -> {
             MirFunction function = new MirFunction(name, List.of(MirType.POINTER), MirType.POINTER, null);
             startFunction(helperBody(name, TypePiece.STRING, false, main.getFunctions().get(0).unit()), function, false);
             Value self = function.getParameters().get(0);
@@ -1951,6 +2271,9 @@ public final class AstLowering {
             store(zero(MirType.POINTER), errorSlot);
             arguments.add(errorSlot);
         }
+
+        if (binding.symbolName().equals("antro_empty_array")) return new CallResult(newArray(symbol.getReturnType(), arguments.get(0), false), null);
+        if (binding.symbolName().equals("antro_zeros")) return new CallResult(newArray(symbol.getReturnType(), arguments.get(0), true), null);
 
         TypePiece result = symbol.getReturnType();
         MirType resultType = isSmall(result) ? MirType.I32 : mirType(result);
@@ -2090,11 +2413,27 @@ public final class AstLowering {
         return pool(object, layout.declaration().getType());
     }
 
+    /**
+     * An array with a number of zeros, or an empty one that cannot grow beyond a
+     * limit. Zero or less stands for no limit.
+     */
+    private Value newArray(TypePiece type, Value count, boolean isFull) {
+        TypePiece element = type.getElementType();
+        Value isAny = compare(CompareOperator.SGT, count, int32(0));
+        Value number = select(isAny, cast(CastOperator.SEXT, count, MirType.I64), int64(isFull ? 0 : -1));
+        return neverNull(callRuntime("antro_arr_new", MirType.POINTER, int32(sizeOf(element)), int32(tagOf(element)), number,
+            isFull ? number : int64(0)));
+    }
+
+    private int sizeOf(TypePiece element) {
+        return element.isDynamic() ? 16 : element.is(Kind.BOOLEAN) ? 1
+            : element.isInteger() ? element.getBits() / 8 : element.is(Kind.FLOAT) ? 4 : 8;
+    }
+
     private Value emitArray(ArrayLiteral literal) {
         TypePiece type = model.getType(literal);
         TypePiece element = type.getElementType();
-        int size = element.isDynamic() ? 16 : element.is(Kind.BOOLEAN) ? 1
-            : element.isInteger() ? element.getBits() / 8 : element.is(Kind.FLOAT) ? 4 : 8;
+        int size = sizeOf(element);
 
         /* @HINT: Work out the elements first; one of them can panic */
         List<Value> values = new ArrayList<>();
@@ -2176,10 +2515,15 @@ public final class AstLowering {
             BasicTypeSymbol known = model.getDeclaration(arm);
             if (known != null) {
                 Value.Slot place = isManaged(known.getType()) ? own(newSlot(known)) : newSlot(known);
+                /* @HINT: It is the same variable under the same name, so using it after the `match` is fine */
+                boolean outer = current.isQuiet;
+                current.isQuiet = true;
                 give(convert(subject, subjectType, known.getType()), known.getType(), place);
+                current.isQuiet = outer;
                 if (current.declaredInDefer != null) current.declaredInDefer.add(known);
             }
 
+            if (arm.pattern() != null) lowerDestructuring(arm.pattern());
             if (arm.body() != null) {
                 current.matchTargets.push(target);
                 lowerStatements(arm.body());
@@ -2247,7 +2591,7 @@ public final class AstLowering {
     private int copyTagOf(TypePiece type) {
         if (type.isDynamic()) return -1;
         return switch (type.getKind()) {
-            case STRING, ARRAY, STRUCT, ENUM, ERROR -> tagOf(type);
+            case STRING, ARRAY, STRUCT, ENUM, ERROR, FUNCTION -> tagOf(type);
             default -> TypeLayout.NO_TAG;
         };
     }
@@ -2279,6 +2623,13 @@ public final class AstLowering {
             layouts.put(variant, known);
         }
         return known;
+    }
+
+    private TypeLayout closureLayout(CallableTypeSymbol symbol) {
+        return layouts.computeIfAbsent(symbol.getCaptures(), key -> {
+            List<TypePiece> types = symbol.getCaptures().keySet().stream().map(BasicTypeSymbol::getType).toList();
+            return layout(key, TypeLayout.FUNCTION, List.of(MirType.POINTER, MirType.POINTER), types, false);
+        });
     }
 
     private TypeLayout objectLayout(ImplementationSymbol self) {
@@ -2401,7 +2752,13 @@ public final class AstLowering {
     }
 
     private Value markNeverNull(Value value, TypePiece type) {
+        noteText(value, type);
         if (value != null && value.type() == MirType.POINTER && !type.canBeNull()) current.function.getNeverNull().add(value);
+        return value;
+    }
+
+    private Value noteText(Value value, TypePiece type) {
+        if (value != null && type.is(Kind.STRING)) current.function.getTexts().add(value);
         return value;
     }
 
@@ -2460,6 +2817,7 @@ public final class AstLowering {
     private Value.Slot newSlot(BasicTypeSymbol symbol) {
         Value.Slot slot = current.function.newSlot(mirType(symbol.getType()), symbol.getName(), symbol);
         places.put(symbol, slot);
+        noteText(slot, symbol.getType());
         return slot;
     }
 

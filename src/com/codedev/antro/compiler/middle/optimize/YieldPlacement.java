@@ -43,9 +43,12 @@ final class YieldPlacement {
         while (!pending.isEmpty()) {
             for (BasicBlock block : pending.pop().getBlocks()) {
                 for (Instruction instruction : block.getInstructions()) {
+                    if (instruction instanceof Instruction.CallValue) return true; // @HINT: nobody knows, so better be safe
                     if (!(instruction instanceof Instruction.Call call)) continue;
                     if (call.callee().equals(function.getName())) return true;
                     MirFunction callee = module.getFunction(call.callee());
+                    /* @HINT: A function of another file can come back to this one */
+                    if (callee == null && call.callee().startsWith("antro.")) return true;
                     if (callee != null && seen.add(call.callee())) pending.push(callee);
                 }
             }

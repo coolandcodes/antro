@@ -77,6 +77,11 @@ sys.module/math | toInt | .double | .int | fails | antro_to_int
 sys.module/math | toLong | .double | .long | fails | antro_to_long
 sys.module/math | toDouble | .long | .double | | antro_to_double
 
+# @INFO: The compiler makes these two arrays itself; `emptyArray<T>(limit)` has the type `T[]`
+sys.module/memory | emptyArray | .int | .int[] | | antro_empty_array
+sys.module/memory | zeros | .int | .int[] | | antro_zeros
+sys.module/memory | hash | .any | .int | panics | antro_any_hash
+
 sys.module/time | now | | .long | | antro_now
 sys.module/time | monotonic | | .long | | antro_monotonic
 sys.module/time | fiber_cpu_time | | .long | | antro_fiber_cpu_time

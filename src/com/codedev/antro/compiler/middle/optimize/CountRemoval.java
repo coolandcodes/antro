@@ -96,6 +96,7 @@ final class CountRemoval {
                 }
                 /* @HINT: A function that changes nothing only lets go of references that it made itself */
                 case Instruction.Call call when effects.canWrite(call.callee()) -> open.clear();
+                case Instruction.CallValue call -> open.clear();
                 case Instruction.YieldPoint point -> open.clear();
                 default -> { }
             }

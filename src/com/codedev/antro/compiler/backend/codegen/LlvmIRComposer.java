@@ -10,6 +10,7 @@ import java.util.Set;
 
 import com.codedev.antro.compiler.frontend.ast.support.BasicTypeSymbol;
 import com.codedev.antro.compiler.frontend.ast.support.ComplexTypeSymbol;
+import com.codedev.antro.compiler.frontend.ast.support.ImplementationSymbol;
 import com.codedev.antro.compiler.middle.mir.BasicBlock;
 import com.codedev.antro.compiler.middle.mir.Instruction;
 import com.codedev.antro.compiler.middle.mir.MirFunction;
@@ -53,6 +54,11 @@ public final class LlvmIRComposer implements AutoCloseable {
 
     /** @NOTE: The same for the count of references, which stands there in every program. */
     private static final long COUNT_OFFSET = -8;
+    private static final long SIZE_OFFSET = -16;
+
+    /** @NOTE: What `AntroArr` looks like in `antro_runtime.h`, and the kinds of blocks. */
+    private static final int ARRAY_SIZE = 40, ARRAY_ELEMENT_SIZE = 24, ARRAY_DATA = 32;
+    private static final int ARRAY_KIND = 1, ELEMENTS_KIND = 2, OBJECT_KIND = 3;
 
     private final LLVMContextRef context;
     private final LLVMModuleRef module;
@@ -81,9 +87,11 @@ public final class LlvmIRComposer implements AutoCloseable {
     private final Map<ComplexTypeSymbol, LLVMValueRef> typeNames = new IdentityHashMap<>();
     private final Map<String, LLVMValueRef> strings = new HashMap<>();
     private final Map<String, LLVMValueRef> plainTexts = new HashMap<>();
+    private final Map<String, LLVMValueRef> functionObjects = new HashMap<>();
 
     // @INFO: Only of the function that is being translated
     private LLVMValueRef function;
+    private LLVMValueRef stackArea;
     private final Map<Integer, LLVMValueRef> temps = new HashMap<>();
     private final Map<Value.Slot, LLVMValueRef> slots = new IdentityHashMap<>();
     private final Map<BasicBlock, LLVMBasicBlockRef> blocks = new IdentityHashMap<>();
@@ -116,10 +124,9 @@ public final class LlvmIRComposer implements AutoCloseable {
 
         for (Value.Global global : program.getGlobals()) {
             LLVMTypeRef type = llvmType(global.content());
-            LLVMValueRef value = LLVMAddGlobal(module, type, "antro.const." + global.symbol().getName());
-            LLVMSetLinkage(value, LLVMInternalLinkage);
+            LLVMValueRef value = globalOf(global);
+            limit(value, false);
             LLVMSetInitializer(value, LLVMConstNull(type));
-            globals.put(global.symbol(), value);
         }
 
         /* @HINT: Declare every function first, so that they can call each other in any order */
@@ -127,22 +134,50 @@ public final class LlvmIRComposer implements AutoCloseable {
             LLVMTypeRef[] parameters = next.getParameters().stream().map(value -> llvmType(value.type())).toArray(LLVMTypeRef[]::new);
             LLVMTypeRef type = functionTypeOf(llvmType(next.getReturnType()), parameters);
             LLVMValueRef value = LLVMAddFunction(module, next.getName(), type);
-            LLVMSetLinkage(value, LLVMInternalLinkage);
+            limit(value, next.isShared());
             functions.put(next.getName(), value);
             functionTypes.put(next.getName(), type);
         }
         for (MirFunction next : program.getFunctions().values()) generateFunction(next);
 
         boolean canRun = functions.containsKey("antro.begin");
-        if (canRun) generateMain();
+        if (canRun && !program.isPart()) generateMain(functions.get("antro.begin"));
         return canRun;
     }
 
-    private void generateMain() {
+    /** Translate the part of a program that starts it. `begin` is in another part. */
+    public void generateStart(MirModule start) {
+        generateFrom(start);
+        LLVMValueRef begin = LLVMAddFunction(module, "antro.begin", functionTypeOf(i32Type));
+        LLVMSetVisibility(begin, LLVMHiddenVisibility);
+        generateMain(begin);
+    }
+
+    /**
+     * Nothing outside of the program needs to see its functions and constants. 
+     * When it is compiled in parts, those parts still have to find each other.
+     *
+     * @param isShared whether other parts have the same thing, so that the linker has to pick one.
+     */
+    private void limit(LLVMValueRef value, boolean isShared) {
+        LLVMSetLinkage(value, !program.isPart() ? LLVMInternalLinkage : isShared ? LLVMLinkOnceODRLinkage : LLVMExternalLinkage);
+        if (program.isPart()) LLVMSetVisibility(value, LLVMHiddenVisibility);
+    }
+
+    /** A constant of another file is only declared here. */
+    private LLVMValueRef globalOf(Value.Global global) {
+        return globals.computeIfAbsent(global.symbol(), key -> {
+            LLVMValueRef value = LLVMAddGlobal(module, llvmType(global.content()), global.name());
+            if (program.isPart()) LLVMSetVisibility(value, LLVMHiddenVisibility);
+            return value;
+        });
+    }
+
+    private void generateMain(LLVMValueRef begin) {
         LLVMValueRef main = LLVMAddFunction(module, "main", functionTypeOf(i32Type, i32Type, pointerType));
         LLVMPositionBuilderAtEnd(builder, LLVMAppendBasicBlockInContext(context, main, "entry"));
         callRuntime("antro_start", voidType, LLVMGetParam(main, 0), LLVMGetParam(main, 1));
-        LLVMBuildRet(builder, callRuntime("antro_run", i32Type, functions.get("antro.constants"), functions.get("antro.begin")));
+        LLVMBuildRet(builder, callRuntime("antro_run", i32Type, functions.get("antro.constants"), begin));
     }
 
     private void generateFunction(MirFunction source) {
@@ -158,6 +193,11 @@ public final class LlvmIRComposer implements AutoCloseable {
             LLVMValueRef place = LLVMBuildAlloca(builder, type, slot.name());
             LLVMBuildStore(builder, LLVMConstNull(type), place);
             slots.put(slot, place);
+        }
+        stackArea = null;
+        if (source.getStackArea() > 0) {
+            stackArea = LLVMBuildAlloca(builder, LLVMArrayType2(i8Type, source.getStackArea()), "stack");
+            LLVMSetAlignment(stackArea, 16);
         }
         for (int index = 0; index < source.getParameters().size(); index++) {
             temps.put(source.getParameters().get(index).id(), LLVMGetParam(function, index));
@@ -214,11 +254,21 @@ public final class LlvmIRComposer implements AutoCloseable {
             case Instruction.SizeOf i -> LLVMSizeOf(structType(i.layout()));
             case Instruction.Insert i -> LLVMBuildInsertValue(builder, value(i.whole()), value(i.part()), i.position(), "");
             case Instruction.Extract i -> LLVMBuildExtractValue(builder, value(i.whole()), i.position(), "");
+            case Instruction.Call i when i.callee().equals("antro_arr_at") -> generateElementAddress(i);
             case Instruction.Call i -> {
                 LLVMValueRef[] arguments = i.arguments().stream().map(this::value).toArray(LLVMValueRef[]::new);
                 yield functions.containsKey(i.callee())
                     ? call(functionTypes.get(i.callee()), functions.get(i.callee()), arguments)
                     : callRuntime(i.callee(), llvmType(i.returnType()), arguments);
+            }
+            case Instruction.CallValue i -> {
+                LLVMValueRef[] arguments = i.arguments().stream().map(this::value).toArray(LLVMValueRef[]::new);
+                LLVMTypeRef[] parameters = i.arguments().stream().map(argument -> llvmType(argument.type())).toArray(LLVMTypeRef[]::new);
+                yield call(functionTypeOf(llvmType(i.returnType()), parameters), value(i.function()), arguments);
+            }
+            case Instruction.StackPlace i -> {
+                LLVMValueRef place = at(stackArea, i.offset());
+                yield i.arguments().size() > 1 ? generateStackArray(place, i) : generateStackBlock(place, value(i.arguments().get(0)), OBJECT_KIND, 0);
             }
             case Instruction.Barrier i -> {
                 if (usesActors) generateBarrier(value(i.base()));
@@ -310,6 +360,67 @@ public final class LlvmIRComposer implements AutoCloseable {
             case Terminator.Never t -> LLVMBuildUnreachable(builder);
             case Terminator.MissingValue t -> LLVMBuildUnreachable(builder);
         }
+    }
+
+    private LLVMValueRef at(LLVMValueRef base, long offset) {
+        return LLVMBuildInBoundsGEP2(builder, i8Type, base, oneOf(LLVMConstInt(i64Type, offset, 1)), 1, "");
+    }
+
+    /** Only a position that is wrong needs the function of the runtime, for the message of its panic. */
+    private LLVMValueRef generateElementAddress(Instruction.Call i) {
+        LLVMValueRef array = value(i.arguments().get(0)), position = value(i.arguments().get(1));
+        LLVMBasicBlockRef inside = LLVMAppendBasicBlockInContext(context, function, "element");
+        LLVMBasicBlockRef outside = LLVMAppendBasicBlockInContext(context, function, "element.outside");
+        LLVMBasicBlockRef next = LLVMAppendBasicBlockInContext(context, function, "element.next");
+        LLVMValueRef length = LLVMBuildLoad2(builder, i64Type, array, "");
+        LLVMBuildCondBr(builder, LLVMBuildICmp(builder, LLVMIntULT, position, length, ""), inside, outside);
+
+        LLVMPositionBuilderAtEnd(builder, inside);
+        LLVMValueRef size = LLVMBuildSExt(builder, LLVMBuildLoad2(builder, i32Type, at(array, ARRAY_ELEMENT_SIZE), ""), i64Type, "");
+        LLVMValueRef data = LLVMBuildLoad2(builder, pointerType, at(array, ARRAY_DATA), "");
+        LLVMValueRef address = LLVMBuildInBoundsGEP2(builder, i8Type, data, oneOf(LLVMBuildMul(builder, position, size, "")), 1, "");
+        LLVMBuildBr(builder, next);
+
+        LLVMPositionBuilderAtEnd(builder, outside);
+        LLVMValueRef none = callRuntime("antro_arr_at", pointerType, array, position, value(i.arguments().get(2)));
+        LLVMBuildBr(builder, next);
+
+        LLVMPositionBuilderAtEnd(builder, next);
+        LLVMValueRef result = LLVMBuildPhi(builder, pointerType, "");
+        LLVMAddIncoming(result, oneOf(address), new PointerPointer<>(inside, null), 1);
+        LLVMAddIncoming(result, oneOf(none), new PointerPointer<>(outside, null), 1);
+        return result;
+    }
+
+    /** The same as `stack_block` in `antro_runtime.c`: an `AntroBlock`, and then the value. */
+    private LLVMValueRef generateStackBlock(LLVMValueRef place, LLVMValueRef size, int kind, int elementTag) {
+        int header = usesActors ? 40 : 16;
+        LLVMBuildMemSet(builder, place, LLVMConstNull(i8Type), LLVMBuildAdd(builder, size, LLVMConstInt(i64Type, header, 0), ""), 8);
+        LLVMValueRef value = at(place, header);
+        if (usesActors) {
+            LLVMBuildStore(builder, LLVMBuildLoad2(builder, i64Type, runtimeGlobal("antro_message", i64Type), ""), at(value, STAMP_OFFSET));
+        }
+        LLVMBuildStore(builder, size, at(value, SIZE_OFFSET));
+        LLVMBuildStore(builder, LLVMConstInt(i32Type, -1, 1), at(value, COUNT_OFFSET));
+        LLVMBuildStore(builder, LLVMConstInt(i8Type, elementTag, 1), at(value, COUNT_OFFSET + 6));
+        LLVMBuildStore(builder, LLVMConstInt(i8Type, kind, 0), at(value, COUNT_OFFSET + 7));
+        return value;
+    }
+
+    private LLVMValueRef generateStackArray(LLVMValueRef place, Instruction.StackPlace i) {
+        LLVMValueRef elementSize = value(i.arguments().get(0)), elementTag = value(i.arguments().get(1));
+        int tag = (int) LLVMConstIntGetSExtValue(elementTag);
+        LLVMValueRef array = generateStackBlock(place, LLVMConstInt(i64Type, ARRAY_SIZE, 0), ARRAY_KIND, 0);
+        LLVMValueRef bytes = LLVMConstInt(i64Type, i.room() * LLVMConstIntGetSExtValue(elementSize), 0);
+        LLVMValueRef data = generateStackBlock(at(array, ARRAY_SIZE), bytes, ELEMENTS_KIND, tag);
+
+        LLVMBuildStore(builder, value(i.arguments().get(3)), array);
+        LLVMBuildStore(builder, LLVMConstInt(i64Type, i.room(), 0), at(array, 8));
+        LLVMBuildStore(builder, value(i.arguments().get(2)), at(array, 16));
+        LLVMBuildStore(builder, elementSize, at(array, ARRAY_ELEMENT_SIZE));
+        LLVMBuildStore(builder, elementTag, at(array, ARRAY_ELEMENT_SIZE + 4));
+        LLVMBuildStore(builder, data, at(array, ARRAY_DATA));
+        return array;
     }
 
     /** Before the first change to an object in every message, the runtime keeps a copy of it. */
@@ -409,12 +520,13 @@ public final class LlvmIRComposer implements AutoCloseable {
         return switch (value) {
             case Value.Temp temp -> temps.get(temp.id());
             case Value.Slot slot -> slots.get(slot);
-            case Value.Global global -> globals.get(global.symbol());
+            case Value.Global global -> globalOf(global);
             case Value.Text text -> strings.computeIfAbsent(text.content(), key -> newString(key, "text"));
             case Value.PlainText text -> plainTexts.computeIfAbsent(text.content(), this::newPlainText);
             case Value.TypeName name -> typeName(name.declaration());
             case Value.TypeInfo info -> typeInfo(info.layout());
             case Value.FunctionAddress address -> functions.get(address.name());
+            case Value.FunctionObject object -> functionObjects.computeIfAbsent(object.name(), this::newFunctionObject);
             case Value.Constant constant -> {
                 LLVMTypeRef type = llvmType(constant.type());
                 yield switch (constant.content()) {
@@ -476,6 +588,7 @@ public final class LlvmIRComposer implements AutoCloseable {
             LLVMTypeRef type = functionTypeOf(result, parameters);
             functionTypes.put(name, type);
             callee = LLVMAddFunction(module, name, type);
+            if (name.startsWith("antro.")) LLVMSetVisibility(callee, LLVMHiddenVisibility); // @HINT: it is in another part
             if (name.equals("antro_alloc_block") || name.equals("antro_arr_new")) {
                 /* @HINT: Nothing else points to new memory, so LLVM can follow what is stored in it */
                 int kind = LLVMGetEnumAttributeKindForName("noalias", 7);
@@ -508,6 +621,24 @@ public final class LlvmIRComposer implements AutoCloseable {
         return LLVMConstGEP2(LLVMGlobalGetValueType(block), block, new PointerPointer<>(path), 2);
     }
 
+    /** A function without an environment, in a block that nobody frees. */
+    private LLVMValueRef newFunctionObject(String name) {
+        LLVMValueRef object = constantStruct(typeInfo(TypeLayout.PLAIN_FUNCTION), functions.get(name));
+        LLVMValueRef[] parts = usesActors
+            ? new LLVMValueRef[] { LLVMConstNull(i64Type), LLVMConstNull(i64Type), LLVMConstNull(i64Type), null, null, null, null, null, object }
+            : new LLVMValueRef[] { null, null, null, null, null, object };
+        int header = parts.length - 6;
+        parts[header] = LLVMConstInt(i64Type, 16, 0);
+        parts[header + 1] = LLVMConstInt(i32Type, -1, 1);
+        parts[header + 2] = LLVMConstNull(LLVMInt16TypeInContext(context));
+        parts[header + 3] = LLVMConstNull(i8Type);
+        parts[header + 4] = LLVMConstInt(i8Type, OBJECT_KIND, 0);
+        LLVMValueRef block = newConstant(constantStruct(parts), "function." + name);
+        LLVMSetAlignment(block, 16);
+        LLVMValueRef[] path = { LLVMConstNull(i32Type), LLVMConstInt(i32Type, parts.length - 1, 0) };
+        return LLVMConstGEP2(LLVMGlobalGetValueType(block), block, new PointerPointer<>(path), 2);
+    }
+
     /** A C string, for messages. */
     private LLVMValueRef newPlainText(String text) {
         byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
@@ -516,7 +647,12 @@ public final class LlvmIRComposer implements AutoCloseable {
 
     /** @HINT: The address of this string is what identifies the type at runtime, so it is never shared. */
     private LLVMValueRef typeName(ComplexTypeSymbol declaration) {
-        return typeNames.computeIfAbsent(declaration, key -> newString(key.getName(), "type." + key.getName()));
+        return typeNames.computeIfAbsent(declaration, key -> {
+            LLVMValueRef text = newString(key.getName(), program.isPart() ? "antro.type." + key.getUniqueName() : "type." + key.getName());
+            /* @HINT: `text` is a place inside the constant; the parts have to share the constant itself */
+            if (program.isPart()) limit(LLVMGetOperand(text, 0), true);
+            return text;
+        });
     }
 
     /** @NOTE: The layout is shared with `AntroType` in `antro_runtime.h`. */
@@ -540,6 +676,11 @@ public final class LlvmIRComposer implements AutoCloseable {
             typeName(layout.declaration()), LLVMSizeOf(type), list,
             LLVMConstInt(i32Type, fields.size(), 0), LLVMConstInt(i32Type, layout.isActor() ? 1 : 0, 0)
         ), "info." + layout.name());
+        if (program.isPart() && layout.identity() instanceof ImplementationSymbol self) {
+            /* @HINT: A call on a trait compares the address of this, so all parts have to use the same one */
+            LLVMSetValueName2(info, "antro.info." + self.getUniqueName(), ("antro.info." + self.getUniqueName()).getBytes(StandardCharsets.UTF_8).length);
+            limit(info, true);
+        }
         typeInfos.put(layout, info);
         return info;
     }
@@ -562,6 +703,27 @@ public final class LlvmIRComposer implements AutoCloseable {
      * is always a mistake in this class and never in the source program.
      */
     public void verifyAndEmitIR(String outputFilePath) {
+        verify();
+        BytePointer fileError = new BytePointer((Pointer) null);
+        if (LLVMPrintModuleToFile(module, outputFilePath, fileError) != 0) {
+            String message = fileError.getString();
+            LLVMDisposeMessage(fileError);
+            throw new IllegalStateException("Failed to write the IR file: " + message);
+        }
+    }
+
+    /** The same, but give the text back. */
+    public String verifyAndGetIR() {
+        verify();
+        BytePointer text = LLVMPrintModuleToString(module);
+        try {
+            return text.getString(StandardCharsets.UTF_8);
+        } finally {
+            LLVMDisposeMessage(text);
+        }
+    }
+
+    private void verify() {
         BytePointer error = new BytePointer((Pointer) null);
         if (LLVMVerifyModule(module, LLVMReturnStatusAction, error) != 0) {
             String message = error.getString();
@@ -569,13 +731,6 @@ public final class LlvmIRComposer implements AutoCloseable {
             throw new IllegalStateException("LLVM module verification failed: " + message);
         }
         LLVMDisposeMessage(error);
-
-        BytePointer fileError = new BytePointer((Pointer) null);
-        if (LLVMPrintModuleToFile(module, outputFilePath, fileError) != 0) {
-            String message = fileError.getString();
-            LLVMDisposeMessage(fileError);
-            throw new IllegalStateException("Failed to write the IR file: " + message);
-        }
     }
 
     @Override

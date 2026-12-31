@@ -1,0 +1,68 @@
+require: "sys.module/io";
+require: "errors.module";
+
+struct Name { first .str, last .str };
+struct User { id .int, username .str, name .Name, tags .str[], next &.User };
+enum Found { publ YES (.str, .User), publ PLACE ({ x .int, y .int }), publ NO };
+impl Account {
+  init ($owner .str) void { publ |> owner = $owner; publ |> balance = 10; priv |> secret = "x"; }
+};
+
+def: make(id .int) .User {
+  retn User[id = id, username = "user" + id, name = Name[first = "Ada" + id, last = "L"], tags = @{ "a" + id, "b", "c" }, next = null];
+};
+def: describe(found .Found) .str {
+  retn match (found .Found) {
+    .Found of YES [text, user] => text + " " + user:username,
+    .Found of PLACE { x: left, y } => { const sum = left + y; retn "place " + sum; },
+    _ => "nothing"
+  };
+};
+def: kind(value .any) .str {
+  retn match (value .any) {
+    .User { id, ... } => "user number " + id,
+    .str => "text",
+    _ => "?"
+  };
+};
+
+begin: (void)
+  const user = call: make(7);
+  var { id: user_id, username: name, ... } = user;
+  user_id += 1;
+  name += "!";
+  call: print(f"{user_id} {name}");
+
+  # A pattern in a pattern, and `_` for what nobody needs
+  const { name: { first, last: _ }, tags: [one, ...others], ... } = call: make(8);
+  call: print(f"{first} {one} {others}");
+
+  var [a, b] = @{ 1, 2 };
+  a = a + b;
+  call: print(a);
+  const [head, ...] = user:tags;
+  call: print(head);
+  const [...all] = @{ "x" + 1 };
+  call: print(all);
+
+  call: print(call: describe(Found:YES["found" + 1, call: make(3)]));
+  call: print(call: describe(Found:PLACE[x = 3, y = 4]));
+  call: print(call: describe(Found:NO));
+  call: print(call: kind(call: make(9)));
+  call: print(call: kind("s"));
+
+  const { owner, balance, ... } = call: Account::new("Bo" + "b");
+  call: print(owner + balance);
+
+  for (i in 0..3) {
+    const { username, tags: [_, second, ...], ... } = call: make(i);
+    call: print(username + second);
+  }
+  const { next, ... } = user;
+  call: print(next == null);
+
+  # Too short: a panic, which frees everything on its way
+  const words = @{ "only" + 1 };
+  const [left, right] = words;
+  call: print("never " + left + right);
+end;

@@ -108,7 +108,7 @@ begin: (void)
   var entry .Entry = [name = "Ada", scores = @{ 1 }];
   const relay = call: Relay::spawn(counter, entry);
   call: entry:scores::push(99);
-  const answer = call: relay::score(7);
+  var answer = call: relay::score(7);
   call: print(answer:scores);
   call: print(entry:scores);
   call: answer:scores::push(1);

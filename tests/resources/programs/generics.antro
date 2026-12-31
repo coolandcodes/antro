@@ -110,7 +110,7 @@ begin: (void)
   call: print(call: twice(21) + call: twice(4));
   call: print(call: twice("ab"));
 
-  const crate = call: Crate::new();
+  var crate = call: Crate::new();
   call: crate::put(5);
   call: crate::put("six");
   call: print(call: crate::put(7.5));

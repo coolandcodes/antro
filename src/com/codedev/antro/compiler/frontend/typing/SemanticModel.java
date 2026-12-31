@@ -16,6 +16,7 @@ import com.codedev.antro.compiler.frontend.ast.support.CallableTypeSymbol;
 import com.codedev.antro.compiler.frontend.ast.support.EnumVariant;
 import com.codedev.antro.compiler.frontend.ast.support.ImplementationSymbol;
 import com.codedev.antro.compiler.frontend.ast.vocabulary.Attribution;
+import com.codedev.antro.compiler.frontend.ast.vocabulary.Expr;
 import com.codedev.antro.compiler.frontend.modules.CompilationUnit;
 
 /*
@@ -53,6 +54,10 @@ public final class SemanticModel {
     private final Map<Object, ImplementationSymbol.Slot> slots = new IdentityHashMap<>();
     private final Map<Attribution, EnumVariant> wrappers = new IdentityHashMap<>();
     private final Map<Attribution, NullCheck> nullChecks = new IdentityHashMap<>();
+
+    private final Map<Attribution, CallableTypeSymbol> functionValues = new IdentityHashMap<>();
+    private final Map<Object, CallableTypeSymbol> localFunctions = new IdentityHashMap<>();
+    private final Map<Attribution, Expr> calledValues = new IdentityHashMap<>();
 
     private final List<FunctionBody> functions;
     private final List<ImplementationSymbol> implementations;
@@ -193,7 +198,38 @@ public final class SemanticModel {
         return writtenTypes.getOrDefault(annotation, TypePiece.UNKNOWN);
     }
 
+    /** The function that an expression makes a value of: a name of a function, or a function without a name. */
+    public void setFunctionValue(Attribution node, CallableTypeSymbol symbol) {
+        functionValues.put(node, symbol);
+    }
+
+    public CallableTypeSymbol getFunctionValue(Attribution node) {
+        return functionValues.get(node);
+    }
+
+    /** The symbol of a function that is defined inside another one. */
+    public void setLocalFunction(Object definition, CallableTypeSymbol symbol) {
+        localFunctions.put(definition, symbol);
+    }
+
+    public CallableTypeSymbol getLocalFunction(Object definition) {
+        return localFunctions.get(definition);
+    }
+
+    /** The expression that a call gets its function from. */
+    public void setCalledValue(Attribution call, Expr value) {
+        calledValues.put(call, value);
+    }
+
+    public Expr getCalledValue(Attribution call) {
+        return calledValues.get(call);
+    }
+
     public void addFunction(FunctionBody function) {
+        /* @HINT: A function inside a literal can be checked twice: once to find a type, and once with it */
+        if (localFunctions.containsKey(function.function())) {
+            functions.removeIf(other -> other.function() == function.function() && other.model() == function.model());
+        }
         functions.add(function);
     }
 

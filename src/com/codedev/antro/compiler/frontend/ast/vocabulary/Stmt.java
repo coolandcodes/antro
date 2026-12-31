@@ -2,6 +2,7 @@ package com.codedev.antro.compiler.frontend.ast.vocabulary;
 
 import com.codedev.antro.compiler.frontend.ast.rules.ExpressionSet;
 import com.codedev.antro.compiler.frontend.ast.rules.FieldDefinition;
+import com.codedev.antro.compiler.frontend.ast.rules.Destructuring;
 import com.codedev.antro.compiler.frontend.ast.rules.VariableDeclaration;
 import com.codedev.antro.compiler.frontend.ast.rules.Block;
 import com.codedev.antro.compiler.frontend.ast.rules.If;
@@ -47,6 +48,7 @@ public abstract class Stmt implements Attribution {
     public interface Visitor<R> {
         R visitExpressionSet(ExpressionSet stmt);
         R visitVariableDeclaration(VariableDeclaration stmt);
+        R visitDestructuring(Destructuring stmt);
         R visitBlock(Block stmt);
         R visitIf(If stmt);
         R visitWhile(While stmt);

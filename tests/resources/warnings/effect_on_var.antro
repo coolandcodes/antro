@@ -1,5 +1,5 @@
 # mode: dev
-# expect: Only `def` functions can be marked
+# expect: `f` is marked `<%IO>` but does no I/O
 require: "sys.module/io";
 require: "sys.module/str";
 require: "errors.module";

@@ -1,0 +1,11 @@
+# mode: dev
+# expect: `def` can end without returning a value of type `.int`
+require: "sys.module/io";
+require: "errors.module";
+begin: (void) void
+  const f = def (x .int) .int { if (x > 1) { retn 1; } };
+  call: print(call: f(1));
+  const names .str[] = @{ "a" };
+  const g = def (void) .str[] { retn names; };
+  call: print(names);
+end;

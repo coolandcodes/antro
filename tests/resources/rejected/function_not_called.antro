@@ -1,0 +1,11 @@
+# mode: dev
+# expect: a function cannot be part of a string
+require: "sys.module/io";
+require: "errors.module";
+def: one(void) .int { retn 1; };
+begin: (void) void
+  const x .int = one;
+  call: print(x);
+  call: print(one);
+  call: print(f"{one}");
+end;

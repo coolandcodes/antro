@@ -1,0 +1,10 @@
+# mode: dev
+# expect: but `fill` changes what is inside it
+require: "sys.module/io";
+require: "errors.module";
+def: fill(items .int[]) void { call: items::push(1); };
+begin: (void) void
+  var items .int[] = @{ 1 };
+  const f = def (x .int) void { call: fill(items); };
+  call: f(1);
+end;

@@ -1,0 +1,22 @@
+require: "sys.module/io";
+require: "sys.module/str";
+struct Inner { text .str };
+struct Bag { names .str[], count .int, inner .Inner, tag .str };
+def: fill(bag .Bag, n .int) void { bag:names = @{ f"n{n}", "x" }; bag:count = n; bag:inner = Inner[text = f"in{n}"]; bag:tag += "!"; if (n > 100) { call: fill(bag, n - 1); } };
+def: note(bag .Bag, text .str, n .int) void { bag:names[0] = text; bag:tag = text; if (n > 0) { call: note(bag, text + "+", n - 1); } };
+def: add(list .str[], text .str, n .int) void { call: list::push(text); if (n > 0) { call: add(list, text + "+", n - 1); } };
+def: addFew(list .str[=8], text .str, n .int) void { call: list::push(text); if (n > 0) { call: addFew(list, text + "+", n - 1); } };
+begin: (void)
+  for (i in 3) {
+    const at .int = i;
+    var bag = Bag[names = @{ "", "b" }, count = 0, inner = Inner[text = f"start{at}"], tag = f"t{at}"];
+    call: note(bag, f"text {at}", 2);
+    call: print(bag:names); call: print(bag:tag);
+    call: fill(bag, at); call: print(bag:count); call: print(bag:names); call: print(bag:inner:text); call: print(bag:tag);
+    var few .str[=8] = @{ bag:tag };
+    call: addFew(few, f"few {at}", 3);
+    call: print(few); call: print(call: few::pop());
+    var many .str[] = @{ bag:tag };
+    call: add(many, f"many {at}", 3); call: print(many);
+  }
+end;

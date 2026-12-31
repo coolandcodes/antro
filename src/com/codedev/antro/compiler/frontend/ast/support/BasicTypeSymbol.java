@@ -23,6 +23,10 @@ public final class BasicTypeSymbol extends Symbol {
     private Object constantValue = null;
     private EnumVariant variant = null;
     private boolean used = false;
+    private boolean contentsProtected = false;
+    private boolean sharesGlobal = false;
+    private boolean captured = false;
+    private CallableTypeSymbol function = null;
 
     /**
      * @param owner the function that the variable belongs to; null for a global.
@@ -54,6 +58,43 @@ public final class BasicTypeSymbol extends Symbol {
 
     public CallableTypeSymbol getOwner() {
         return owner;
+    }
+
+    /** Whether the variable is a `const`, whose fields and elements stay as they are too. */
+    public boolean hasProtectedContents() {
+        return contentsProtected;
+    }
+
+    public void protectContents() {
+        this.contentsProtected = true;
+    }
+
+    /** Whether the variable is a global constant, or a `const` that shares the value of one. */
+    public boolean holdsGlobal() {
+        return isGlobal() || sharesGlobal || captured;
+    }
+
+    public void shareGlobal() {
+        this.sharesGlobal = true;
+    }
+
+    /** Whether this is what a closure keeps of a variable of the function around it. It can never change. */
+    public boolean isCaptured() {
+        return captured;
+    }
+
+    public void markCaptured() {
+        this.captured = true;
+        this.contentsProtected = true;
+    }
+
+    /** The function that the variable is sure to hold, or null. */
+    public CallableTypeSymbol getFunction() {
+        return function;
+    }
+
+    public void setFunction(CallableTypeSymbol function) {
+        this.function = function;
     }
 
     /** The value of a constant that is known while compiling, or null. */

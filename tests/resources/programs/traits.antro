@@ -99,7 +99,7 @@ def: describe(person .Person) .str {
 };
 
 begin: (void)
-  const runner = call: Runner::new(59, 12);
+  var runner = call: Runner::new(59, 12);
   call: print(call: describe(runner));
   call: print(call: runner::birthday());
   call: print(call: runner::birthday());
@@ -119,6 +119,6 @@ begin: (void)
 
   var anything .any = robot;
   call: print(call: getType(anything));
-  const back .Greeter = anything;
+  var back .Greeter = anything;
   call: print(call: back::greet("again"));
 end;

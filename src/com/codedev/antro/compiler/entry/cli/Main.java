@@ -1,5 +1,6 @@
 package com.codedev.antro.compiler.entry.cli;
 
+import com.codedev.antro.compiler.backend.codegen.BuildCache;
 import com.codedev.antro.compiler.backend.codegen.LlvmIRComposer;
 import com.codedev.antro.compiler.backend.codegen.NativeBuilder;
 
@@ -70,12 +71,17 @@ public class Main implements Callable<Integer> {
     @Option(names = {"--clang"}, defaultValue = "clang", description = "The clang to build with (default: clang).")
     private String clang;
 
+    @Option(names = {"--clean"}, description = "Delete what earlier builds left in the cache first.")
+    private boolean clean;
+
     @Parameters(index = "0", description = "The source file to run.", arity = "0..1")
     private Path sourceFile;
 
     @Override
     public Integer call() throws Exception {
+        if (clean) BuildCache.clear();
         if (sourceFile == null) {
+            if (clean) return 0;
             runRepl();
             return 0;
         }
@@ -135,6 +141,11 @@ public class Main implements Callable<Integer> {
             return 1;
         }
 
+        boolean isOptimized = optimize != null ? optimize : mode.isProduction();
+        boolean hasBegin = !units.isEmpty() && units.get(units.size() - 1).getProgram().getMainBlock() != null;
+        /* @HINT: The optimizer looks at the whole program, so its result depends on every file */
+        boolean inParts = !isOptimized && !emitMirOnly && !emitIrOnly && hasBegin;
+        PartBuild parts = null;
         MirModule program = null;
         if (!diagnostics.hasErrors()) {
             SemanticModel model = new TypeChecker(units, library, mode, diagnostics).check();
@@ -144,12 +155,21 @@ public class Main implements Callable<Integer> {
             /* @HINT: The later stages rely on every name and type being known */
             if (isTyped) {
                 try {
-                    program = new AstLowering().lower(units, model);
+                    if (inParts) {
+                        parts = new PartBuild(units, model, library, diagnostics, clang);
+                        if (!parts.prepare()) parts = null;
+                    }
+                    if (parts == null) {
+                        program = new AstLowering().lower(units, model);
+                        new FlowChecker(program, diagnostics).check();
+                    }
                 } catch (UnsupportedOperationException ex) {
                     System.err.println("Failed to generate code: " + ex.getMessage());
                     return 1;
+                } catch (IOException ex) {
+                    System.err.println("Unable to generate executable (is clang installed and on PATH?): " + ex.getMessage());
+                    return 1;
                 }
-                new FlowChecker(program, diagnostics).check();
             }
         }
 
@@ -163,7 +183,7 @@ public class Main implements Callable<Integer> {
             return 1;
         }
 
-        boolean isOptimized = optimize != null ? optimize : mode.isProduction();
+        if (parts != null) return finish(parts, file);
         new Optimizer(program, library, isOptimized).run();
         if (emitMirOnly) {
             System.out.print(MirPrinter.print(program));
@@ -200,6 +220,19 @@ public class Main implements Callable<Integer> {
             System.err.println("Unable to generate executable (is clang installed and on PATH?): " + ex.getMessage());
             return 1;
         }
+    }
+
+    private int finish(PartBuild parts, Path file) throws InterruptedException {
+        try {
+            int exitCode = parts.build(output != null ? output : Path.of(executableName(file, getFileNameWithoutExtension(file))));
+            if (exitCode != 0) System.err.println("code generation for executable failed with exit code " + exitCode);
+            return exitCode;
+        } catch (UnsupportedOperationException | IllegalStateException ex) {
+            System.err.println("Failed to generate code: " + ex.getMessage());
+        } catch (IOException ex) {
+            System.err.println("Unable to generate executable (is clang installed and on PATH?): " + ex.getMessage());
+        }
+        return 1;
     }
 
     private String executableName(Path file, String buildName) {

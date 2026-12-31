@@ -1,0 +1,10 @@
+# mode: dev
+# expect: `g` is a global `const`, but `deeper` changes what is inside it
+require: "sys.module/io";
+struct Box { text .str };
+def: change(box .Box) void { box:text = "x"; };
+def: deeper(box .Box) void { call: change(box); };
+const g = Box[text = "g"];
+begin: (void)
+  call: deeper(g);
+end;

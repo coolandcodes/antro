@@ -19,4 +19,4 @@ import com.codedev.antro.compiler.frontend.ast.vocabulary.Expr;
  * @param literal a literal or a constant to compare with.
  * @param catchAll whether the pattern is `_`.
  */
-public record MatchArm(Token token, TypeRef type, Token variant, Expr literal, boolean catchAll, Expr value, Block body) {}
+public record MatchArm(Token token, TypeRef type, Token variant, Destructuring pattern, Expr literal, boolean catchAll, Expr value, Block body) {}

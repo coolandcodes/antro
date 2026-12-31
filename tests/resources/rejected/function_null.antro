@@ -1,0 +1,8 @@
+# mode: dev
+# expect: this function can be null
+require: "sys.module/io";
+require: "errors.module";
+def: pick(f &.fn(.int) .int) .int { retn call: f(1); };
+begin: (void) void
+  call: print(call: pick(null));
+end;

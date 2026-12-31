@@ -32,6 +32,7 @@ public final class GenericSymbol extends Symbol {
     // @INFO: Set for a generic function of an implementation
     private ImplementationSymbol receiver = null;
     private ImplementationSymbol owner = null;
+    private String home = "";
 
     /**
      * @param scope where it is defined, which is where its names are looked up.
@@ -48,6 +49,15 @@ public final class GenericSymbol extends Symbol {
         this.receiver = self;
         this.owner = writtenIn;
         return this;
+    }
+
+    /** Where it is defined, when that is inside a function; otherwise empty. */
+    public String getHome() {
+        return home;
+    }
+
+    public void setHome(String home) {
+        this.home = home + "/";
     }
 
     public Stmt getDefinition() {

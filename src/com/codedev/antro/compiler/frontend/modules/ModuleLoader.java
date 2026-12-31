@@ -110,7 +110,7 @@ public final class ModuleLoader {
         /* @HINT: Modules of the standard library that are written in Antro are part of the compiler */
         String standard = readStandardModule(path);
         if (standard != null) {
-            CompilationUnit required = loadStandard(path, standard);
+            CompilationUnit required = loadStandard(path, standard, file);
             if (required != null) unit.getImports().add(new CompilationUnit.Import(alias, null, required));
             return;
         }
@@ -141,7 +141,7 @@ public final class ModuleLoader {
         }
     }
 
-    private CompilationUnit loadStandard(String path, String source) {
+    private CompilationUnit loadStandard(String path, String source, Path file) throws IOException {
         String displayName = "<antro>/" + path + "/root.antro";
         if (standard.containsKey(path)) return standard.get(path);
 
@@ -150,7 +150,9 @@ public final class ModuleLoader {
         Program program = parse(source, displayName);
         CompilationUnit unit = program == null ? null : new CompilationUnit(displayName, lines, program);
         standard.put(path, unit);
-        if (unit != null) units.add(unit);
+        if (unit == null) return null;
+        for (Require require : program.getRequires()) resolve(unit, file, require);
+        units.add(unit);
         return unit;
     }
 

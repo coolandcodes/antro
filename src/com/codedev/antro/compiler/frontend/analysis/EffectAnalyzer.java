@@ -68,6 +68,9 @@ public final class EffectAnalyzer {
     private final DiagnosticBag diagnostics;
     private final Map<CallableTypeSymbol, Facts> graph = new LinkedHashMap<>();
 
+    // @INFO: Every function that is used as a value, so that a call through a value can reach it
+    private final Set<CallableTypeSymbol> functionValues = new java.util.LinkedHashSet<>();
+
     // @INFO: Kept apart from the AST, as every result of an analysis
     private Set<CallableTypeSymbol> effectful = Set.of();
     private Set<CallableTypeSymbol> looping = Set.of();
@@ -81,6 +84,7 @@ public final class EffectAnalyzer {
     }
 
     public void check() {
+        for (SemanticModel.FunctionBody body : main.getFunctions()) noteFunctionValues(body);
         for (SemanticModel.FunctionBody body : main.getFunctions()) {
             model = body.model();
             graph.put(body.symbol(), collect(body));
@@ -96,6 +100,32 @@ public final class EffectAnalyzer {
             checkRegions(facts);
         }
         checkSharedConstants();
+    }
+
+    private void noteFunctionValues(SemanticModel.FunctionBody body) {
+        if (body.symbol().getRole() == CallableTypeSymbol.Role.CLOSURE) functionValues.add(body.symbol());
+        new StatementSubTreeResolver() {
+            @Override
+            public Void visitVariable(Variable expr) {
+                note(body.model().getFunctionValue(expr));
+                return null;
+            }
+
+            @Override
+            public Void visitFieldAccess(FieldAccess expr) {
+                note(body.model().getFunctionValue(expr));
+                return super.visitFieldAccess(expr);
+            }
+
+            private void note(CallableTypeSymbol symbol) {
+                if (symbol != null) functionValues.add(symbol);
+            }
+
+            @Override
+            public Void visitFunction(Function stmt) {
+                return null;
+            }
+        }.visitBlock(blockOf(body));
     }
 
     /** Whether a function does I/O, by itself or through what it calls. */
@@ -124,6 +154,13 @@ public final class EffectAnalyzer {
                 }
             }
             case SPAWN -> { } // @HINT: runs in a fibre of its own
+            case VALUE -> {
+                if (callee.getTarget() != null) {
+                    targets.add(callee.getTarget());
+                } else {
+                    functionValues.stream().filter(one -> callee.getValueType().canStandFor(one.asValueType())).forEach(targets::add);
+                }
+            }
             default -> targets.add(callee);
         }
         return targets;
@@ -155,6 +192,10 @@ public final class EffectAnalyzer {
                     facts.callees.addAll(targetsOf(callee));
                     facts.sends |= isMessage(expr, callee);
                     if (callee.getBinding() != null && callee.getBinding().effectful() && facts.directEffect == null) {
+                        facts.directEffect = expr.getIdentifier();
+                    }
+                    if (callee.getRole() == CallableTypeSymbol.Role.VALUE && callee.getValueType().getSignature().effectful()
+                            && facts.directEffect == null) {
                         facts.directEffect = expr.getIdentifier();
                     }
                     if (callee.getName().startsWith("UNSTABLE_")) {
@@ -247,6 +288,12 @@ public final class EffectAnalyzer {
                     return super.visitFieldAccess(expr);
                 }
 
+                @Override
+                public Void visitCall(Call expr) {
+                    if (own.getCalledValue(expr) instanceof Variable function) check(own.getVariable(function), function.getAnchor());
+                    return super.visitCall(expr);
+                }
+
                 private void check(BasicTypeSymbol variable, Token at) {
                     if (variable == null || !variable.isGlobal() || variable.getType() == null) return;
                     TypePiece type = variable.getType();
@@ -269,9 +316,22 @@ public final class EffectAnalyzer {
 
     private void checkMarker(Facts facts) {
         Function function = facts.body.function();
-        if (function == null || !function.isGlobal()) return;
+        if (function == null) return;
 
         String name = function.getName().getImage();
+        if (functionValues.contains(facts.body.symbol()) && !facts.body.symbol().isEffectful() && effectful.contains(facts.body.symbol())) {
+            /* @HINT: Whoever calls a function through a value only has its type to go by */
+            String text = facts.body.symbol().getRole() == CallableTypeSymbol.Role.CLOSURE ? "this function" : "`" + name + "`";
+            String how = name.equals("def") ? "write it as `def <%IO> (...)`"
+                : "write it as `" + (function.isGlobal() ? "def: " : "var ") + "<%IO> " + name + "(...)`";
+            if (mode.isProduction()) {
+                diagnostics.error(facts.fileName(), function.getName(), text + " is used as a value and does I/O, but is not marked for it", how);
+            } else {
+                diagnostics.warning(facts.fileName(), function.getName(), text + " is used as a value and does I/O, but is not marked for it", how);
+            }
+            return;
+        }
+        if (!function.isGlobal() && !function.isEffectMarked()) return;
         if (function.isEffectMarked()) {
             if (!effectful.contains(facts.body.symbol())) {
                 diagnostics.warning(facts.fileName(), function.getName(), "`" + name + "` is marked `<%IO>` but does no I/O",
@@ -293,7 +353,7 @@ public final class EffectAnalyzer {
     private void checkNames(Facts facts) {
         Function function = facts.body.function();
         if (function == null || facts.body.symbol().getRole() == CallableTypeSymbol.Role.INIT
-            || facts.body.symbol().getRole() == CallableTypeSymbol.Role.ENTRY) return;
+            || facts.body.symbol().getRole() == CallableTypeSymbol.Role.ENTRY || function.getName().getImage().equals("def")) return;
 
         /* @HINT: A trait settles the names of its functions, so an implementation cannot follow the convention by itself */
         if (facts.body.symbol().getReceiver() instanceof ImplementationSymbol implementation

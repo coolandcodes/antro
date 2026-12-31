@@ -1,0 +1,53 @@
+require: "sys.module/io";
+require: "errors.module";
+
+# Arrays and structs of a known size live on the stack when they never leave their function.
+
+struct Point { x .int, y .int, name .str };
+struct Line { from .Point, to .Point };
+struct Holder { kept &.Point };
+impl Counter { init ($start .int) void { priv |> value = $start; } publ |> self&: next (void) .int { self:value += 1; retn self:value; } };
+
+def: total(points .Point[]) .int { var sum = 0; for (point in points) { sum += point:x * point:y; } retn sum; };
+def: move(points .Point[], by .int) void { for (i in 0..(call: points::length())) { points[i]:x += by; } };
+def: keep(holder .Holder, point .Point) void { holder:kept = point; };
+def: local(n .int) .int {
+  const points = @{ Point[x = n, y = 2, name = "p" + n], Point[x = n + 1, y = 3, name = "q" + n] };
+  var more = points;
+  call: move(more, 1);
+  retn call: total(more);
+};
+def: leaves(n .int) .Point { const points = @{ Point[x = n, y = 1, name = "l" + n], Point[x = 0, y = 0, name = "z"] }; retn points[0]; };
+def: kept(n .int) .Holder { var holder = Holder[kept = null]; call: keep(holder, Point[x = n, y = n, name = "k" + n]); retn holder; };
+def: bounded(n .int) .str {
+  var window .int[=4] = @{};
+  for (i in 0..n) { if (call: window::length() == 4) { call: window::pop(); } call: window::push(i); }
+  call: window::reverse();
+  retn f"{window}";
+};
+def: full(n .int) .int { var few .str[=2] = @{ "a" + n }; for (i in 0..n) { call: few::push("b" + i); } retn call: few::length(); };
+def: nested(n .int) .str {
+  const lines = @{ Line[from = Point[x = n, y = n, name = "a" + n], to = Point[x = 1, y = 1, name = "b" + n]] };
+  const line = lines[0];
+  const words = @{ line:from:name, line:to:name, "c" + n };
+  retn call: words::join(",");
+};
+def: deep(n .int) .int { const here = @{ Point[x = n, y = 1, name = "d" + n] }; if (n == 0) { retn 0; } retn here[0]:x + call: deep(n - 1); };
+def: count(void) .int { var counter = call: Counter::new(5); call: counter::next(); retn call: counter::next(); };
+
+begin: (void)
+  var sum = 0;
+  for (i in 0..1000) { sum += call: local(i); }
+  call: print(sum);
+  const first = call: leaves(7);
+  const second = call: leaves(8);
+  call: print(first:name + second:name);
+  const holder = call: kept(3);
+  const kept = holder:kept;
+  if (kept != null) { call: print(kept:name); }
+  call: print(call: bounded(9));
+  call: print(call: nested(4));
+  call: print(call: deep(5000));
+  call: print(call: count());
+  call: print(call: full(5));
+end;

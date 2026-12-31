@@ -1,0 +1,7 @@
+# mode: dev
+# expect: `view` is the value of a global `const`, so what is inside it cannot change
+const g .int[] = @{ 1 };
+begin: (void)
+  const view = g;
+  call: view::push(2);
+end;

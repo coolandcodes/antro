@@ -121,6 +121,7 @@ public class Tokenizer {
         Map.entry(".anypointer", TokenType.TYPE_ANYPOINTER),
         Map.entry(".anystruct", TokenType.TYPE_ANYSTRUCT),
         Map.entry(".Err", TokenType.TYPE_ERR),
+        Map.entry(".fn", TokenType.TYPE_FN),
         Map.entry(".File", TokenType.TYPE_FILE)
     );
 
@@ -396,7 +397,13 @@ public class Tokenizer {
                     emit(match('>') ? TokenType.DIRECTED : TokenType.ASSIGN);
                 }
             }
-            case '.' -> emit(match('.') ? TokenType.RANGE : TokenType.DOT);
+            case '.' -> {
+                if (match('.')) {
+                    emit(match('.') ? TokenType.REST : TokenType.RANGE);
+                } else {
+                    emit(TokenType.DOT);
+                }
+            }
             case ':' -> emit(match(':') ? TokenType.JOINER : TokenType.COLON);
             case '(' -> emit(TokenType.LPAREN);
             case ')' -> emit(TokenType.RPAREN);

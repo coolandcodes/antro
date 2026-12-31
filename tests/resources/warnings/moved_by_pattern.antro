@@ -1,0 +1,12 @@
+# mode: dev
+# expect: `all` was moved on line 10
+require: "sys.module/io";
+struct Box { text .str };
+def: change(box .Box) void { box:text = "x"; };
+def: deeper(box .Box) void { call: change(box); };
+struct Pair { one .Box, two .int };
+begin: (void)
+  const all = Pair[one = Box[text = "a"], two = 2];
+  const { one, ... } = all;
+  call: print(one:text + all:two);
+end;

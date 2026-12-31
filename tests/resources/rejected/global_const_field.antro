@@ -1,0 +1,8 @@
+# mode: dev
+# expect: `limits` is a global `const`, so what is inside it cannot change
+struct Limits { most .int };
+const limits = Limits[most = 3];
+begin: (void)
+  const wanted = 4;
+  limits:most = wanted;
+end;

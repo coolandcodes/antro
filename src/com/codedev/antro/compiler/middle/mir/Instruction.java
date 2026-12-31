@@ -112,6 +112,27 @@ public sealed interface Instruction {
         public boolean isPure() { return false; }
     }
 
+    /**
+     * Call the function that a value stands for.
+     *
+     * @param function the address of its code.
+     * @param arguments with the value itself first, which is the environment of the function.
+     */
+    record CallValue(Value.Temp result, Value function, MirType returnType, List<Value> arguments, Token at) implements Instruction {
+        /** What `Terminator.CheckPanic` has as the name of the function, because nobody knows it. */
+        public static final String NAME = "antro.value";
+
+        public List<Value> operands() {
+            List<Value> all = new ArrayList<>(List.of(function));
+            all.addAll(arguments);
+            return all;
+        }
+        public Instruction with(Value.Temp result, List<Value> o) {
+            return new CallValue(result, o.get(0), returnType, List.copyOf(o.subList(1, o.size())), at);
+        }
+        public boolean isPure() { return false; }
+    }
+
     /** Tell the runtime that an object is about to change, so that an actor can go back to its old state. */
     record Barrier(Value base) implements Instruction {
         public List<Value> operands() { return List.of(base); }
@@ -130,6 +151,36 @@ public sealed interface Instruction {
     record Release(Value value) implements Instruction {
         public List<Value> operands() { return List.of(value); }
         public Instruction with(Value.Temp result, List<Value> o) { return new Release(o.get(0)); }
+        public boolean isPure() { return false; }
+    }
+
+    /**
+     * The value of a variable goes to a new owner. `MoveChecker` replaces this:
+     * when nothing reads the variable after it, the variable just gives its 
+     * reference away; otherwise there are two references from now on.
+     *
+     * @param value the value, which can already have another type.
+     * @param read the value as it was read from the variable.
+     * @param isAffine whether there should be only one owner, so that using the
+     * variable after this is a mistake.
+     */
+    record Take(Value value, Value.Temp read, Value.Slot slot, Token at, boolean isAffine) implements Instruction {
+        public List<Value> operands() { return List.of(value); }
+        public Instruction with(Value.Temp result, List<Value> o) { return new Take(o.get(0), read, slot, at, isAffine); }
+        public boolean isPure() { return false; }
+    }
+
+    /**
+     * Make a value in the part of the stack that the function keeps for such 
+     * values, instead of in an arena.
+     *
+     * @param offset where it goes in that part.
+     * @param arguments those of the call that would have made it in an arena.
+     * @param room for an array, how many elements it has to have room for.
+     */
+    record StackPlace(Value.Temp result, int offset, List<Value> arguments, long room) implements Instruction {
+        public List<Value> operands() { return arguments; }
+        public Instruction with(Value.Temp result, List<Value> o) { return new StackPlace(result, offset, List.copyOf(o), room); }
         public boolean isPure() { return false; }
     }
 

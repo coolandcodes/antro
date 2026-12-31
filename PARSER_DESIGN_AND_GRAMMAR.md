@@ -137,6 +137,8 @@ Regular Grammar Productions (RGP) for ANTRO programming language (TOKENIZER) -- 
 
 - errtype := ".Err" ;
 
+- fntype := ".fn" ;
+
 - usertype := dot, identifier ; (* no space in between, e.g. `.ShipState` *)
 
 - question := "?" ;
@@ -253,6 +255,8 @@ Regular Grammar Productions (RGP) for ANTRO programming language (TOKENIZER) -- 
 
 - signlink := "->>" ;
 
+- rest := "..." ;
+
 - directed := "=>" ;
 
 - comma := "," ;
@@ -282,7 +286,11 @@ Context Free Grammar Productions (CFGP) for ANTRO programming language (PARSER) 
 
 (* ---- Types ---- *)
 
-- typename         := [ and ], ( type | usertype | identifier ), [ lt, typename, { comma, typename }, gt ], { opencue, [ assignmentoperator, int ], closecue } ; (* `.str[]` has any length; `.uint8[=2]` holds at most 2 *)
+- dimensions       := { opencue, [ assignmentoperator, int ], closecue } ; (* `.str[]` has any length; `.uint8[=2]` holds at most 2 *)
+
+- functiontype     := [ effectmarker ], fntype, openbracket, ( void | typename, { comma, typename } ), closebracket, ( typename | void ), [ signlink, errtype ] ; (* `->> .Err` belongs to the innermost function type *)
+
+- typename         := [ and ], ( functiontype | openbracket, typename, closebracket, dimensions | ( type | usertype | identifier ), [ lt, typename, { comma, typename }, gt ], dimensions ) ;
 
 - typeparameters   := lt, identifier, [ assignmentoperator, typename ], { comma, identifier, [ assignmentoperator, typename ] }, gt ;
 
@@ -352,7 +360,9 @@ Context Free Grammar Productions (CFGP) for ANTRO programming language (PARSER) 
 
 - fieldinit        := identifier, assignmentoperator, assignment ;
 
-- primary          := literal | formattedstring | identifier | expressionsgroup | array | structliteral | trialexpression | matchexpression ;
+- anonymousfunction := def, [ effectmarker ], parameters, returnsignature, scopeblock ; (* a function that is a value; types that the place it is written for already gives can be left out *)
+
+- primary          := anonymousfunction | literal | formattedstring | identifier | expressionsgroup | array | structliteral | trialexpression | matchexpression ;
 
 - expressionsgroup := openbracket, assignment, closebracket ;
 
@@ -362,17 +372,25 @@ Context Free Grammar Productions (CFGP) for ANTRO programming language (PARSER) 
 
 - supercallee      := super, [ cursor, identifier ], joiner, ( "init" | "entry" ) ; (* the identifier names the parent, when more than one has an `init` or `entry` *)
 
-- callexpression   := call, cursor, ( supercallee | [ place, joiner ], ( identifier | new ), [ typearguments ] ), openbracket, [ assignment, { comma, assignment } ], closebracket ;
+- callexpression   := call, cursor, ( supercallee | place | [ place, joiner ], ( identifier | new ), [ typearguments ] ), openbracket, [ assignment, { comma, assignment } ], closebracket ; (* a `place` without a `joiner` is a field or an element that holds a function *)
 
 - trialexpression  := callexpression, [ link, oeject, identifier, [ link, hook, scopeblock ] ] ; (* `retn` in the `use` block gives the value of the call *)
 
-- matchpattern     := usertype, [ of, identifier ] | typename | unary ; (* the identifier `_` matches everything *)
+- matchpattern     := usertype, [ of, identifier ], [ pattern ] | typename, [ pattern ] | unary ; (* the identifier `_` matches everything *)
 
 - matchitem        := matchpattern, directed, ( scopeblock | openbrace, assignment, closebrace | assignment ) ; (* `retn` in the block gives the value of the item *)
 
 - matchexpression  := match, openbracket, identifier, typename, [ of, identifier ], closebracket, openbrace, matchitem, { comma, matchitem }, [ comma ], closebrace ;
 
 (* ---- Statements ---- *)
+
+- patternfield     := identifier, [ cursor, patternitem ] ; (* `id: user_id` takes the field `id` under another name *)
+
+- patternitem      := identifier | pattern ; (* the identifier `_` skips an element *)
+
+- pattern          := openbrace, patternfield, { comma, patternfield }, [ comma, rest ], closebrace | opencue, patternitem, { comma, patternitem }, [ comma, rest, [ identifier ] ], closecue ;
+
+- destructuring    := ( var | const ), pattern, assignmentoperator, assignment, terminator ;
 
 - declsolution     := identifier, [ typename, [ of, identifier ] ], [ assignmentoperator, assignment ] ;
 
@@ -400,7 +418,7 @@ Context Free Grammar Productions (CFGP) for ANTRO programming language (PARSER) 
 
 - fdefnbody        := [ typeparameters ], parameters, returnsignature, scopeblock ;
 
-- localfunctiondefnstatement := var, identifier, fdefnbody, [ terminator ] ;
+- localfunctiondefnstatement := var, [ effectmarker ], identifier, fdefnbody, [ terminator ] ;
 
 - basicforstatement := for, openbracket, ( simpledeclunit | expressionstatement | terminator ), [ assignment ], terminator, [ assignment ], closebracket, scopeblock ;
 
@@ -440,7 +458,7 @@ Context Free Grammar Productions (CFGP) for ANTRO programming language (PARSER) 
 
 - flowstatement    := breakstatement | continuestatement ;
 
-- blockstatement   := declstatement | localfunctiondefnstatement | expressionstatement | callstatement | matchstatement | controlstatement | flowstatement | invariantstatement | deferstatement | pausestatement | retnstatement | panicstatement | ejectstatement | syncstatement | releasestatement | yieldstatement ;
+- blockstatement   := declstatement | destructuring | localfunctiondefnstatement | expressionstatement | callstatement | matchstatement | controlstatement | flowstatement | invariantstatement | deferstatement | pausestatement | retnstatement | panicstatement | ejectstatement | syncstatement | releasestatement | yieldstatement ;
 
 - scopeblock       := openbrace, { blockstatement }, closebrace ;
 

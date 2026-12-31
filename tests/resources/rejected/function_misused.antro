@@ -1,0 +1,12 @@
+# mode: dev
+# expect: a function can only be compared with `null`
+require: "sys.module/io";
+require: "errors.module";
+begin: (void) void
+  const x .int = 3;
+  call: x(1);
+  const f = def (a .int) .int { retn a; };
+  call: print(call: f(1, 2));
+  call: print(f == f);
+  const g = print;
+end;

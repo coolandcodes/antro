@@ -1,24 +1,31 @@
 # antro
 
-A compiler and runtime project for an experimental programming language called _antro language_ which is still in development. This project is purely educational and full or experimentation (for now) as the language cannot be used for any industry work in its current form. Therefore, the sole aim of this project is to show and teach the skills required of designing computer languages and implementing them. In the future, it will have a different approach to problems that currently plaque very popular, mainstream languages like Go, Rust and Zig. _antro_ will feature hybrid architectures for its' type system and memory management system from languages like Zig, Go and Rust. For instance, a modern design for a **Hybrid Borrow Checker** with a prunned [CF graph](https://www.tutorialspoint.com/compiler_design/compiler_design_control_flow_graph.htm) + [SCIP code graph](https://sourcegraph.com/blog/announcing-scip) sidecar is already in the works (but ot yet completed). Also, _antro_ already spots it's own custom error model (known a **Error Ejection**) based off of Zigs' `try` keyword and Odins' `or_return` syntax semantics. _antro_ has a novel concurrency model based off of [**T.I.N.A**](https://github.com/pmbanugo/tina) which is a thread-per-core isolated shard with bounded limits making use of cooperative scheduling with stackful coroutines that take advantage of automatic cooperative multitasking and compiler-assisted + budget-based yielding (i.e. inserting scheduling points at specific locations within synchronous code so that a shard is never blocked while starving other tasks in the run queue). The most challenging issue with this concurrency model is splitting synchronous execution across multiple event loop ticks on the same shard changes the timing for wall clock accuracy, timing of CPU timing measurements. It would be interesting to write/build an implementation for all these design aspects as part of the compiler and runtime.
+A compiler and runtime project for an experimental programming language called _antro language_ which is still in development. This project is purely educational and full or experimentation (for now) as the language cannot be used for any industry work in its current form. Therefore, the sole aim of this project is to show and teach the skills required of designing computer languages and implementing them. In the future, it will have a different approach to problems that currently plaque very popular, mainstream languages like Go, Rust and Zig. _antro_ will feature hybrid architectures for its' type system and memory management system from languages like Zig, Go and Rust. For instance, a modern design for a **Hybrid Borrow Checker** with a prunned [CF graph](https://www.tutorialspoint.com/compiler_design/compiler_design_control_flow_graph.htm) + [SCIP code graph](https://sourcegraph.com/blog/announcing-scip) sidecar is already in the works (but not yet completed now). Also, _antro_ already spots it's own custom error model (known a **Error Ejection**) based off of Zigs' `try` keyword and Odins' `or_return` syntax semantics. _antro_ has a novel concurrency model based off of [**T.I.N.A**](https://github.com/pmbanugo/tina) which is a thread-per-core isolated shard with bounded limits making use of cooperative scheduling with stackful coroutines that take advantage of automatic cooperative multitasking and compiler-assisted + budget-based yielding (i.e. inserting scheduling points at specific locations within synchronous code so that a shard is never blocked while starving other tasks in the run queue). The most challenging issue with this concurrency model is splitting synchronous execution across multiple event loop ticks on the same shard changes the timing for wall clock accuracy, timing of CPU timing measurements. It would be interesting to write/build an implementation for all these design aspects as part of the compiler and runtime.
 
 The Antro compiler is implemented using a predictive recursive descent parser with a [lookahead of 2 tokens](https://www.quora.com/What-is-a-%E2%80%9Clookahead-operator%E2%80%9D-in-compiler-designs) (at most) and some backtracking to deal with parts of the grammar that aren't left-factored (... to be fixed later on).
 
 ### Building And Running This Project
 
+You need two things: **Java 23 or later**, and **`clang` 19 or later**. You don't have to install Maven. The scripts `mvnw` (macOS and Linux) and `mvnw.cmd` (Windows) download the right version of it the first time, so that first run needs an internet connection.
+
+| System | Java and `clang` |
+|---|---|
+| macOS with [Homebrew](https://brew.sh/) | `brew install openjdk llvm@19` |
+| macOS with MacPorts | see the next section |
+| Debian and Ubuntu | `sudo apt install clang-19`, and a JDK from [Adoptium](https://adoptium.net/) |
+| Windows | `winget install LLVM.LLVM`, and a JDK from [Adoptium](https://adoptium.net/) |
+
 ```bash
-# if the `dist` folder exits from a previous install/build
-rm -rf ./dist && mkdir -p ./dist
+# check that Java is found, and is new enough
+java -version
 
-# either of the 2 commands depending on whether you are on windows or not or whether `mvn` command is found
-mvn clean install | sh mvnw clean install
+# remove existing `dist/antro.jar` folder and create empty one
+rm -rf ./dist && mkdir -p ./dist 
 
-# check if duplicate artifact files
-mvn dependency:tree -Ddetail=true | sh mvnw dependency:tree -Ddetail=true
-
-mvn package -Djavacpp.platform=linux-x86_64
-mvn package -Djavacpp.platform=macosx-arm64
-mvn package -Djavacpp.platform=windows-x86_64
+# build `dist/antro.jar` for your system; on Windows, write `mvnw.cmd` instead of `sh mvnw`
+sh mvnw clean package -Djavacpp.platform=linux-x86_64
+sh mvnw clean package -Djavacpp.platform=macosx-arm64
+sh mvnw clean package -Djavacpp.platform=windows-x86_64
 
 # compile a program and run it
 java -jar dist/antro.jar basic_program.antro && ./basic_program
@@ -26,11 +33,77 @@ java -jar dist/antro.jar basic_program.antro && ./basic_program
 # the same with every check on, and optimized
 java -jar dist/antro.jar --build-mode=prod -o basic basic_program.antro
 
-# run the tests (these need `clang` on the PATH)
-mvn test -DskipTests=false -Djavacpp.platform=linux-x86_64 | sh mvnw test -DskipTests=false -Djavacpp.platform=linux-x86_64
+# run the tests (these need `clang`; `ANTRO_CLANG` is for one with another name)
+ANTRO_CLANG=clang-19 sh mvnw test -DskipTests=false -Djavacpp.platform=linux-x86_64
+
+# check for duplicate artifact files
+sh mvnw dependency:tree -Ddetail=true
 ```
 
-Besides Java v23+ or later, `antroc` needs `clang` v19 or later. Use `--clang` when it has another name, and `--emit-ir` to stop after the `.ll` file. `--emit-mir` prints the mid-level IR, and `--optimize` or `--no-optimize` turns the optimizer on or off (NOTE: it is always on with `--build-mode=prod`).
+#### Installing Maven Yourself (Optional)
+
+If you would rather use a Maven of your own, install version 3.9 or later and write `mvn` wherever this page says `sh mvnw`.
+
+| System | Command |
+|---|---|
+| macOS with Homebrew | `brew install maven` |
+| macOS with MacPorts | `sudo port install maven3`, then `sudo port select --set maven maven3` |
+| Debian and Ubuntu | `sudo apt install maven` |
+| Windows, or anything else | [download it](https://maven.apache.org/download.cgi), unpack it, and add its `bin` folder to the `PATH` |
+
+`mvn -version` shows whether it works, and which Java it uses. Set `JAVA_HOME` when that is the wrong one.
+
+#### Using `antroc`
+
+Besides Java v23+ or later, `antroc` needs `clang` v19 or later. When the `clang` on the PATH is too old, `antroc` looks for one from Homebrew or MacPorts. Use `--clang` when it has another name, and `--emit-ir` to stop after the `.ll` file. `--emit-mir` prints the mid-level IR, and `--optimize` or `--no-optimize` turns the optimizer on or off (NOTE: it is always on with `--build-mode=prod`).
+
+`antroc` keeps what it can use again in a cache: `~/Library/Caches/antro` on macOS, `~/.cache/antro` on Linux and `%LOCALAPPDATA%\antro\cache` on Windows. `ANTRO_CACHE` is for another folder, and `--clean` empties it. Whatever no build has used for 30 days is deleted.
+
+With `--build-mode=dev`, every source file becomes an object file of its own, and a build only makes those again that a change matters to:
+
+| What changed in a file | What is compiled again |
+| --- | --- |
+| nothing | nothing; the program is only linked |
+| a comment, or what a function does | that file |
+| a signature, a type, a constant or what it exports | that file, and the files that require it, directly or through others |
+| a generic function, or an `impl` that others inherit from | the same, because those files have a copy of its code |
+| the fields, functions or traits of an `impl` | the same, and every file whose code depends on them because it uses the trait |
+
+Names and types are still checked in all files, which is quick. A file with a warning about the order in which its code runs, such as one about moves, is compiled every time, so that the warning isn't lost. With the optimizer on, the program is compiled as a whole.
+
+### Building This Project With MacPorts
+
+This section is only for macOS users who install their tools with [MacPorts](https://www.macports.org/). Everyone else, including those who use Homebrew, can follow the section above.
+
+You need Xcode's command line tools, Java and `clang`. Maven doesn't have to be installed, because `mvnw` downloads it.
+
+```bash
+# the headers and the linker of macOS, which every clang needs
+xcode-select --install
+
+# Java and clang
+sudo port selfupdate
+sudo port install openjdk23 clang-19
+
+# use this Java (add the line to your shell profile to keep it)
+export JAVA_HOME=/Library/Java/JavaVirtualMachines/jdk-23-macports.jdk/Contents/Home
+
+# build `dist/antro.jar` for Apple Silicon; on an Intel Mac, use macosx-x86_64
+sh mvnw clean package -Djavacpp.platform=macosx-arm64
+
+# compile a program and run it
+java -jar dist/antro.jar basic_program.antro && ./basic_program
+
+# run the tests
+ANTRO_CLANG=clang-mp-19 sh mvnw test -DskipTests=false -Djavacpp.platform=macosx-arm64
+```
+
+MacPorts calls this clang `clang-mp-19`, so that it doesn't replace the one from Apple. When the `clang` on the PATH is too old, `antroc` finds `clang-mp-19` by itself. To always use it, write `--clang clang-mp-19`, or make it the default:
+
+```bash
+sudo port install clang_select-19
+sudo port select --set clang mp-clang-19
+```
 
 ### Maven Wrapper Generation (Optional)
 
@@ -39,7 +112,7 @@ mvn wrapper:wrapper -Dmaven=3.9.12 -Dtype=script
 ```
 
 ### Grammar Reference
-> The [**Regular Grammar**](https://github.com/coolandcodes/antro/blob/master/PARSER_ALGOS_AND_GRAMMAR.md#regular-grammar-productions-rgp-for-antro-scripting-language-tokenizer----ebnf) as details for the **Tokenizer** and the  [**Context-Free Grammar**](https://github.com/coolandcodes/antro/blob/master/PARSER_ALGOS_AND_GRAMMAR.md#context-free-grammar-productions-cfgp-for-antro-scripting-language-parser----ebnf) as production rules for the **Parser** (both written in [EBNF](https://en.wikipedia.org/wiki/Extended_Backus%E2%80%93Naur_form) format) as well as other details of the algorithm used to implement the recursive descent strategy of the parser.
+> The [**Regular Grammar**](https://github.com/coolandcodes/antro/blob/master/PARSER_DESIGN_AND_GRAMMAR.md#regular-grammar-productions-rgp-for-antro-scripting-language-tokenizer----ebnf) as details for the **Tokenizer** and the  [**Context-Free Grammar**](https://github.com/coolandcodes/antro/blob/master/PARSER_DESIGN_AND_GRAMMAR.md#context-free-grammar-productions-cfgp-for-antro-scripting-language-parser----ebnf) as production rules for the **Parser** (both written in [EBNF](https://en.wikipedia.org/wiki/Extended_Backus%E2%80%93Naur_form) format) as well as other details of the algorithm used to implement the recursive descent strategy of the parser.
 
 ## FrontEnd Design
 
@@ -59,7 +132,7 @@ mvn wrapper:wrapper -Dmaven=3.9.12 -Dtype=script
    Visitor (AST)   Visitor (AST->HIR)    Visitor (CFG->MIR)   Visitor (CFG->MIR)     Visitor (CFG->MIR)
 ```
 
-In the current implementation, the scope resolver and the type checker work on the AST. The AST is then lowered to a mid-level IR (MIR): basic blocks that form a control-flow graph (CFG). Definite assignment, safe return and the other flow checks run on that graph, then the optimizer, and the `LLVM IR` is generated from what is left. The lowering also inserts the reference counting (see **Memory** below). Drop elaboration comes next.
+In the current implementation, the scope resolver and the type checker work on the AST. The AST is then lowered to a mid-level IR (MIR): basic blocks that form a control-flow graph (CFG). Definite assignment, safe return and the other flow checks run on that graph, then the optimizer, and the `LLVM IR` is generated from what is left. The lowering also inserts the reference counting, and the move analysis takes most of it out again (see **Moves** and **Memory** below).
 
 | Check on the CFG | What it finds |
 | --- | --- |
@@ -67,6 +140,7 @@ In the current implementation, the scope resolver and the type checker work on t
 | Definite assignment | a variable that is read before it has a value on every path, and a `const x;` that gets a value twice |
 | Safe return | a function, `use` block or `match` item that can end without its value |
 | Null | a `&.str` used as a `.str` on a path where it was not compared with `null` |
+| Moves | a value that is used after it went to a new owner (a warning in this release) |
 | `init` | a parent that is not set up exactly once, a field without a value, and `self` used too early |
 
 After `if (x != null) { ... }` the variable `x` can be used as a value that is never null, until something else is assigned to it. This works for local variables; copy a field into one first.
@@ -128,9 +202,8 @@ Finally, every AST node gets a unique sequential ID, generated by an atomic coun
 
 These are parsed, and rejected with a clear error:
 
-- `.File` values, local functions that use the variables around them, and `defer` inside a loop
-
-Destructuring has no syntax yet.
+- `.File` values, and `defer` inside a loop
+- functions as values for the functions of the runtime, such as `print`; put the call in a function without a name instead
 
 ### The Optimizer
 
@@ -142,6 +215,8 @@ It runs on the MIR, before `LLVM` does the general work on registers, loops and 
 - **Function inlining**: puts small functions, and those that are called once, in the place of the call.
 - **Scalar replacement**: an object that never leaves its function becomes a set of variables, without any memory.
 - **Count removal**: reference counting goes where it makes no difference, e.g. one reference more and then one less with nothing in between that could free the value.
+- **Stack placement**: arrays, structs, enum items, objects and closures whose size is known, and that never leave their function, lie next to one another on the stack (see **Memory** below).
+- **Calls through values**: when it is known which function a value stands for, the call becomes a plain one, which can be inlined. The environment of a closure then turns into variables.
 - **Monomorphization**: generic functions and types, and the functions of abstract implementations, get one copy for every set of types. A call on a trait compares the type of the value and then calls a known function, so it can be inlined as well.
 
 `benchmarks/optimizer.antro` and `benchmarks/actors.antro` measure the results.
@@ -152,6 +227,7 @@ Make use of the LLVM C API for IR (intermediate representation) generation via i
 
 Finally, `clang` is used to generate native machine code from the `LLVM IR`. Therefore `clang` is a dependency for the _antro_ compiler. It also links in the C runtime from `src/resources/runtime`, whose functions are listed in `signatures.txt`.
 
+<!--
 ### What is a Regular Grammar ?
 
 -  A regular grammar is the set of all strings generated by a grammar which all contain characters of the alphabet (or other single-character symbols) as defined by that grammar and which result to tokens (terminal symbols).
@@ -159,6 +235,7 @@ Finally, `clang` is used to generate native machine code from the `LLVM IR`. The
 ### What is a Context-Free Grammar ?
 
 - A context-free grammar (CFG) is a set of recursive rewriting rules (or productions) used to generate patterns of strings. A CFG (context-free grammar) consists of the following components: a set of terminal symbols, which are the characters of the alphabet that appear in the strings generated by the grammar as well as a set of non-terminals.
+-->
 
 ## Sample program written in Antro
 
@@ -278,14 +355,121 @@ The  `def`  keyword is used to define variables in the **global scope** (i.e. ou
 #### Variable Creation
 The `var` keyword is used to define variables or functions within a **local scope** (i.e. within a function) only. When using the `var` keyword, it matters that it isn't used in a **global scope** (i.e. outside functions) else the _antro_ parser will throw a parse error. Also, variables created with the `var` keyword can have their value changed/mutated. To create constant variables, use the `const` keyword.
 
+A `const` can have any value, but it keeps that value. This includes what is inside it: its fields and elements stay as they are too.
+
+```antro
+const user = User[name = "Ada", age = 36];
+user:age = 37; # warning: `user` is a `const`, so what is inside it should not change
+
+const scores .int[] = @{ 1, 2 };
+call: scores::push(3); # the same warning
+
+var team .str[] = @{ "Ada" };
+call: team::push("Grace"); # fine
+```
+
+A **global** `const` can never be changed at all, so for a global this is already a compile error. A global cannot be a `var` either. Data that has to change starts as a `var` inside a function, and is passed to the functions that need it.
+
+NOTE: For a `const` inside a function this is a warning in this release, so that there is time to update existing programs. It becomes a compile error in the next one.
+
+#### Moves
+
+Arrays, structs, enum items and objects have **one owner**. When such a value is stored in another variable, field or element, or is returned, it moves there, and the old variable should not be used any more:
+
+```antro
+var names .str[] = @{ "Ada" };
+var team = names; # the array moves to `team`
+call: print(names); # warning: `names` was moved on line 2, so it should not be used here
+```
+
+- There is nothing to write for it; the type decides. Numbers, `.bool` and `.char` are copied. Strings, errors, functions, actors, `.any`, `&` types and values behind a trait are shared, and only those are counted while the program runs.
+- An argument is only lent to the function, so it can be used after the call.
+- What comes from a **global** `const` is copied when it is stored somewhere else, because the global itself can never change.
+- A field or an element that is stored somewhere else, as in `const first = items[0];`, stays where it is too, and both share it.
+
+NOTE: Using a value after it was moved is a warning in this release. It still works, because the two then share the value. It becomes a compile error in the next one.
+
+#### Functions As Values
+
+A function can be stored, passed on and returned. Its type starts with `.fn`:
+
+```antro
+require: "sys.module/io";
+require: "errors.module";
+
+struct Button { title .str, onPress <%IO> .fn(.str) void };
+
+def: double(x .int) .int { retn x * 2; };
+def: adder(n .int) .fn(.int) .int { retn def (x .int) .int { retn x + n; }; };
+
+def: map<T, U>(items T[], change .fn(T) U) U[] {
+  var found U[] = @{};
+  for (item in items) { call: found::push(call: change(item)); }
+  retn found;
+};
+
+begin: (void)
+  call: print(call: map(@{ 1, 2, 3 }, double)); # @{2, 4, 6}
+
+  const addFive = call: adder(5);
+  call: print(call: addFive(10)); # 15
+
+  const greeting = "hello";
+  const button = Button[title = "ok", onPress = def (text) { call: print(f"{greeting}, {text}"); }];
+  call: button:onPress("Ada"); # hello, Ada
+end;
+```
+
+| Type | What it stands for |
+| --- | --- |
+| `.fn(.int, .str) .bool` | takes two values and returns one |
+| `.fn(void) void` | takes and returns nothing |
+| `.fn(.str) .int ->> .Err` | can eject an error, so a call needs `-> eject_on` |
+| `<%IO> .fn(.str) void` | is allowed to do I/O |
+| `&.fn(.int) .int` | can also be `null` |
+| `(.fn(.int) .int)[]` | an array of functions |
+
+A function that returns a function and can eject an error itself needs the `(` and `)` too: `(.fn(.int) .int) ->> .Err`.
+
+`def (x .int) .int { ... }` inside an expression is a function without a name. It can leave out types that the place it is written for already gives. A local function, such as `var add (x .int) .int { ... };`, can be a value as well.
+
+Both can use the variables around them. Such a **closure** gets the values at the moment when it is made, and keeps them:
+
+- Numbers are copied, strings are shared, and arrays, structs and objects move into the closure.
+- Nothing that it keeps can change, neither from the inside nor from the outside. When the variable gets another value later, the closure still has the old one.
+- When it returns or stores an array or struct that it keeps, that is a copy.
+- It can be sent to an actor, which gets a copy of everything in it. Inside an actor, a closure cannot use `self`.
+- An object that keeps a closure which uses that same object is a circle (see **Memory**).
+
 #### Multiple Return Values
 _antro_ does not have multiple return values. This is a very meticulously determined feature. As time goes on, it will become clear why this decision was made.
 
 #### Object And Array Unpacking/Destructuring
 _antro_ does support array and object destructuring just like in JavaScript. However, when dealing with object destructuring specifically, bound functions on implementations (`impl`) cannot be destructured out. On the other hand, array destructuring (or list unpacking) works just like it does in JavaScript and Python.
 
+```antro
+struct User { id .int, name .str, tags .str[] };
+
+var { id: user_id, name, ... } = user; # `name` keeps its name; `...` leaves out the other fields
+var [first, second, ...rest] = names; # `rest` is an array with what is left
+const { tags: [main_tag, ...], ... } = user; # patterns can be inside each other
+var [_, y] = point; # `_` skips an element
+```
+
+The pattern has to say what it leaves out, so a new field cannot be forgotten: without `...` it is an error when a field is missing. An array has to have exactly as many elements as the pattern, or at least as many when there is a `...`, and the program panics otherwise.
+
+The values of an enum item can be taken apart in a `match` item:
+
+```antro
+const text = match (result .Result) {
+  .Result of FOUND [name, age] => f"{name} is {age}",
+  .Result of MOVED { to: place } => "now at " + place,
+  _ => "nothing"
+};
+```
+
 #### Error Handling - Part 1
-The `eject_on` keyword in _antro_ is the equivalent of a [catch block](https://www.geeksforgeeks.org/try-catch-block-in-programming/#what-is-a-catchexcept-block) in other programming languages like C#, Java and JavaScript. _antro_ does not directly use the [try/catch](https://medium.com/@puran.joshi307/how-it-works-try-catch-61e90b18140a)-based model for error handling. It ejects an error from the current stack frame to join other errors that occur higher up on the call stack forming a error list that can be evaluated inside a `pause` block (more on this later). In this way, the [try/catch](https://medium.com/@puran.joshi307/how-it-works-try-catch-61e90b18140a) block [is abstracted away](https://github.com/isocroft/runn) from the source-level (hidden from the programmer) and handled by the _antro_ runtime.
+The `eject_on` keyword in _antro_ is the equivalent of a [catch block](https://www.geeksforgeeks.org/try-catch-block-in-programming/#what-is-a-catchexcept-block) in other programming languages like C#, Java and JavaScript. _antro_ does not directly use the [try/catch](https://medium.com/@puran.joshi307/how-it-works-try-catch-61e90b18140a)-based model for error handling. It ejects an error from the current stack frame to join other errors that occur higher up on the call stack, forming an error list that can be evaluated inside a `use` block (more on this later). Think of the two blocks as two different safety nets: `pause` only catches **panics**, so ejected errors are handled in `use`. In this way, the [try/catch](https://medium.com/@puran.joshi307/how-it-works-try-catch-61e90b18140a) block [is abstracted away](https://github.com/isocroft/runn) from the source-level (hidden from the programmer) and handled by the _antro_ runtime.
 
 The semantics for `eject_on` here is exactly returning immediately (or ejecting) from a function once an error is encountered (think `throw` in languages like Java and TypeScript). This is based on a novel error model designed for _antro_ called [Error Ejection](https://isocroft.medium.com/designing-a-novel-ergonomic-error-model-besides-an-exception-based-model-2afa3b97198c).
 
@@ -387,9 +571,9 @@ enum Shape_2D {
   Dot ({ x .double, y .double })
 }
 
-const shapes .Shape_2D[] = @{}; # empty array (dynamic grow-only array)
-
 begin: (void)
+  var shapes .Shape_2D[] = @{}; # empty array (dynamic grow-only array)
+
   call: shapes::push(Shape_2D:Circle[radius=5.1]);
   call: shapes::push(Shape_2D:Rectangle[width=12.6, height=4.0]);
   call: shapes::push(Shape_2D:Square[side=3.5]);
@@ -416,7 +600,7 @@ def: <%IO> UNSAFE_areaOfShape(shape .Shape_2D) .double ->> .Err {
   retn result;
 };
 
-export { .Shape_2D, Shape_2D, shapes, UNSAFE_areaOfShape };
+export { .Shape_2D, Shape_2D, UNSAFE_areaOfShape };
 ```
 
 The `struct` keyword is used to create structs in _antro_ just like in Go, C, Odin and Zig. However, the only novel thing is that _antro_ implements is inheritance of an  abstract implementation (`impl`) and also a struct. Inheritance in _antro_ is restricted to `struct`s as well as `impl`s (that cannot be instantiated - i.e. they are `abstract`). In _antro_, any non-abstract implementation (`impl`) cannot be inherited from.
@@ -432,8 +616,6 @@ The `struct` keyword is used to create structs in _antro_ just like in Go, C, Od
 
 	var student .Student = [name = "Patrick", grade = 'A', age = 11]; # no compiler error
 	static const grad_student = Student[name = "Efosa", grade = 'B', age = 23]; # no compiler error
-
-	# NOTE: A `const` variable must only be initialize with a literal value
 ```
 
 ```antro
@@ -551,6 +733,49 @@ end;
 
 A generic function is checked for every set of types that it is used with, and an error names the call that caused it. `def`, local and `impl` functions can be generic, but the functions of a trait cannot.
 
+#### Collections
+
+`"collections.module"` has hash maps, deques, ring buffers and trees. They are written in _antro_, and keep everything in arrays in which items refer to each other by **index**, not by pointer. So one collection is a few blocks of memory, and freeing it doesn't take a walk along its items.
+
+```antro
+require: "sys.module/io";
+require: "collections.module";
+
+begin: (void)
+  var ages = call: newHashMap<.str, .int>(0); # 0: grows when it has to
+  call: mapSet(ages, "Ada", 36);
+  call: print(call: mapGet(ages, "Grace", -1)); # -1, because she isn't in there
+  for (name in ages:keys) { call: print(name); }
+
+  var line = call: newDeque<.str>(16); # never more than 16, and on the stack if it stays in this function
+  call: pushBack(line, "second");
+  call: pushFront(line, "first");
+  call: print(call: popFront(line));
+
+  var latest = call: newRingBuffer<.int>(3); # the oldest item makes room for a new one
+  for (i in 10) { call: ringPush(latest, i); }
+  call: print(call: ringAt(latest, 0)); # 7
+
+  var words = call: newTree<.str, .int>(0); # keeps its keys in order
+  call: treeSet(words, "pear", 4);
+  call: treeSet(words, "fig", 3);
+  for (index in call: treeIndices(words)) { call: print(words:keys[index]); } # fig, pear
+end;
+```
+
+| Type | Functions |
+| --- | --- |
+| `.HashMap<K, V>` | `mapSet`, `mapGet`, `mapHas`, `mapIndexOf`, `mapRemove`, `mapLength`, `mapClear` |
+| `.Deque<T>` | `pushBack`, `pushFront`, `popBack`, `popFront`, `dequeAt`, `dequeLength` |
+| `.RingBuffer<T>` | `ringPush`, `ringPop`, `ringAt`, `ringLength` |
+| `.Tree<K, V>` | `treeSet`, `treeGet`, `treeHas`, `treeIndexOf`, `treeRemove`, `treeLength`, `treeFirst`, `treeLast`, `treeIndices` |
+
+- The number that every `new...` function takes is the limit. A full collection panics when something is added, apart from a ring buffer.
+- `mapIndexOf`, `treeIndexOf`, `treeFirst` and `treeLast` give an index for `keys` and `values`, or -1. **It is only good until the next change**, because the last item takes the place of one that is removed.
+- Keys of a hash map can be numbers, `.bool`, `.char`, strings and enum items. Keys of a tree can be whatever `<` works on.
+
+`"sys.module/memory"` has what they are made with: `emptyArray<T>(limit)`, `zeros(count)` and `hash(value)`.
+
 #### Actors
 
 ```antro
@@ -629,6 +854,13 @@ The compiler counts references. Every string, array, struct, enum item, object a
 - A variable, a field and an element own what they hold. Arguments still belong to the caller, and a result belongs to the caller too, so most calls count nothing.
 - When a function ends early, through `retn`, `eject_on` or a panic, whatever it still holds is freed after its `defer` blocks.
 - After a panic in an actor, the counts go back together with the state.
+
+With the optimizer on, what never leaves its function doesn't need any of that. It goes **on the stack**, in one piece: an array of structs is the array, its elements and its structs in a row. That goes for arrays with a known number of elements that cannot grow, for structs, enum items, objects and closures, and for collections with a limit that is known while compiling. Everything else goes to an arena:
+
+- an array that grows, such as `.int[]` with a `push`
+- what a function returns, stores in something that others have, or sends to an actor
+- what is made in a loop, and still used in the next turn
+- what is made in a function that can call itself, and whatever takes a function over 4 KB, because the stack of an actor is small
 
 The runtime takes the memory from **arenas**. `begin` has one, and so has every actor. An arena belongs to one core at a time, so neither allocating nor counting needs a lock, and it moves along when an actor does.
 

@@ -15,9 +15,9 @@ enum ShipState {
 struct Student { name .str, grade .char, age .uint8, };
 struct Node { next &.Node, value .int }
 
-const shapes .Shape_2D[] = @{}; # empty array (dynamic grow-only array)
-
 begin: (void)
+  var shapes .Shape_2D[] = @{}; # empty array (dynamic grow-only array)
+
   call: shapes::push(Shape_2D:Circle[radius=5.1]);
   call: shapes::push(Shape_2D:Rectangle[width=12.6, height=4.0]);
   call: shapes::push(Shape_2D:Square[side=3.5]);
@@ -58,4 +58,4 @@ def: <%IO> UNSAFE_areaOfShape(shape .Shape_2D) .double ->> .Err {
   };
   retn result;
 };
-export { .Shape_2D, Shape_2D, shapes, UNSAFE_areaOfShape };
+export { .Shape_2D, Shape_2D, UNSAFE_areaOfShape };

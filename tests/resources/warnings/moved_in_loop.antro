@@ -1,0 +1,11 @@
+# mode: dev
+# expect: `a` is moved here on every turn of the loop
+require: "sys.module/io";
+struct Box { text .str };
+def: change(box .Box) void { box:text = "x"; };
+def: deeper(box .Box) void { call: change(box); };
+
+begin: (void)
+  const a = Box[text = "a"]; var all .Box[] = @{};
+  for (i in 0..2) { call: all::push(a); }
+end;

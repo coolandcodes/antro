@@ -46,7 +46,7 @@ public class Parser {
     private static final TokenType[] TYPE_NAMES = {
         TYPE_INT, TYPE_FLT, TYPE_STR, TYPE_ARR, TYPE_BOOL, TYPE_NIL, TYPE_BYTE, TYPE_CHAR,
         TYPE_DBL, TYPE_CUSTOM, TYPE_ANY, TYPE_ANYPOINTER, TYPE_ANYNUMBER, TYPE_ANYSTRUCT,
-        TYPE_UINT, TYPE_ANYARRAY, TYPE_LONG, TYPE_ULONG, TYPE_ERR, TYPE_FILE
+        TYPE_UINT, TYPE_ANYARRAY, TYPE_LONG, TYPE_ULONG, TYPE_ERR, TYPE_FILE, TYPE_FN
     };
 
     /* @HINT: Past this depth a source file is more likely to be hostile than useful */
@@ -317,11 +317,23 @@ public class Parser {
     }
 
     /**
-     * typename := [ "&" ], ( type | usertype | identifier ), [ lt, typename, { comma, typename }, gt ], 
-     *             { opencue, [ assignmentoperator, int ], closecue } ;
+     * typename     := [ "&" ], ( functiontype | openbracket, typename, closebracket, dimensions
+     *                 | ( type | usertype | identifier ), [ lt, typename, { comma, typename }, gt ], dimensions ) ;
+     * dimensions   := { opencue, [ assignmentoperator, int ], closecue } ;
      */
     private TypeRef parseType() {
         boolean reference = consumeIf(BIT_AND);
+
+        if (matchAny(TYPE_FN, LESS)) return parseFunctionType(reference);
+        if (check(LPAREN)) {
+            Token paren = advance();
+            enterNesting();
+            TypeRef inner = parseType();
+            nesting--;
+            expect(RPAREN, "Expected ')' after [type]");
+            List<Long> dimensions = parseDimensions();
+            return dimensions.isEmpty() && !reference ? inner : new TypeRef(paren, List.of(), dimensions, reference, null, inner);
+        }
 
         if (!isTypeStart()) {
             setExpectationForLookAhead("Expected [type]");
@@ -336,6 +348,10 @@ public class Parser {
             closeTypeArguments();
         }
 
+        return new TypeRef(name, arguments, parseDimensions(), reference);
+    }
+
+    private List<Long> parseDimensions() {
         List<Long> dimensions = new ArrayList<>();
         while (consumeIf(LBRACKET)) {
             long maximum = -1;
@@ -345,8 +361,31 @@ public class Parser {
             expect(RBRACKET, "Expected ']' after '['");
             dimensions.add(maximum);
         }
+        return dimensions;
+    }
 
-        return new TypeRef(name, arguments, dimensions, reference);
+    /**
+     * functiontype := [ effectmarker ], ".fn", openbracket, ( void | typename, { comma, typename } ), closebracket, 
+     *                 ( typename | void ), [ signlink, ".Err" ] ;
+     */
+    private TypeRef parseFunctionType(boolean reference) {
+        boolean marked = parseEffectMarker();
+        Token name = expect(TYPE_FN, "Expected `.fn` after `<%IO>`");
+        expect(LPAREN, "Expected '(' after `.fn`");
+        enterNesting();
+        List<TypeRef> parameters = new ArrayList<>();
+        if (!consumeIf(VOID) && !check(RPAREN)) {
+            do {
+                parameters.add(parseType());
+            } while (consumeIf(COMMA));
+        }
+        expect(RPAREN, "Expected ')' or ',' after [type]");
+
+        TypeRef result = consumeIf(VOID) ? null : parseType();
+        nesting--;
+        boolean ejects = consumeIf(DOUBLE_ARROW);
+        if (ejects) expect(TYPE_ERR, "Expected `.Err` after '->>'");
+        return new TypeRef(name, List.of(), List.of(), reference, new TypeRef.Signature(parameters, result, ejects, marked), null);
     }
 
     /**
@@ -367,6 +406,11 @@ public class Parser {
     }
 
     private boolean isTypeStart() {
+        if (check(LESS)) return peekSecond().getType() == MODULO; // @HINT: `<%IO> .fn(...)`
+        if (check(LPAREN)) {
+            TokenType next = peekSecond().getType();
+            return next == TYPE_FN || next == LESS || next == BIT_AND;
+        }
         return matchAny(TYPE_NAMES) || check(BIT_AND) || check(IDENTIFIER);
     }
 
@@ -564,6 +608,13 @@ public class Parser {
         return new Implementation(name, isAbstract, parentNames, inheritedNames, items);
     }
 
+    /** @HINT: `var name (` or `var name <T` starts a function, but `var name (.fn` and `var name <%IO>` start a type. */
+    private boolean isLocalFunctionAhead() {
+        if (peekSecond().getType() != IDENTIFIER) return false;
+        TokenType third = lookAhead(3).getType(), fourth = third == LPAREN || third == LESS ? lookAhead(4).getType() : null;
+        return third == LPAREN ? fourth != TYPE_FN && fourth != LESS && fourth != BIT_AND : third == LESS && fourth != MODULO;
+    }
+
     private boolean isVisibility(Token token) {
         return token.getType() == IDENTIFIER
             && (token.getImage().equals("publ") || token.getImage().equals("priv"));
@@ -582,15 +633,16 @@ public class Parser {
             case SWITCH -> parseSwitch();
             case VAR, CONST, STATIC -> {
                 /* @HINT: `var name (` or `var name <` starts a local function; everything else is a variable */
-                if (check(VAR) && peekSecond().getType() == IDENTIFIER
-                        && (lookAhead(3).getType() == LPAREN || lookAhead(3).getType() == LESS)) {
+                if (check(VAR) && (peekSecond().getType() == LESS || isLocalFunctionAhead())) {
                     advance();
-                    Function function = parseFunctionRest(advance(), false, false);
+                    boolean marked = parseEffectMarker();
+                    Token name = expect(IDENTIFIER, "Expected [function name] after `<%IO>`");
+                    Function function = parseFunctionRest(name, false, marked);
                     consumeIf(SEMICOLON);
                     yield function;
                 }
-                if (check(VAR) && peekSecond().getType() == LESS) {
-                    error(peekSecond(), "Only `def` functions can be marked with `<%IO>`");
+                if (matchAny(VAR, CONST) && (peekSecond().getType() == LBRACE || peekSecond().getType() == LBRACKET)) {
+                    yield parseDestructuring();
                 }
                 yield parseVarDeclaration();
             }
@@ -721,6 +773,106 @@ public class Parser {
 
         expect(SEMICOLON, "Expected ';' or ',' after [variable declaration]");
         return new VariableDeclaration(keyword, isStatic, declarators);
+    }
+
+    /**
+     * destructuring := ( var | const ), pattern, assignmentoperator, assignment, terminator ;
+     */
+    private Destructuring parseDestructuring() {
+        Token keyword = advance(); // @HINT: consume the `VAR` or `CONST` token and keep it
+        Pattern pattern = parsePattern();
+        expect(ASSIGN, "Expected '=' after [pattern]");
+        Expr value = parseExpression();
+        expect(SEMICOLON, "Expected ';' after [value]");
+        return takeApart(pattern, keyword, value);
+    }
+
+    /** What a pattern says, before it is known where its value comes from. */
+    private record Pattern(Token bracket, boolean isArray, List<PatternItem> items, Token rest, Token restName) {}
+
+    /** @param field the field to read; for an array, the first token of the element. */
+    private record PatternItem(Token field, Token name, Pattern inner) {}
+
+    /**
+     * pattern     := openbrace, patternfield, { comma, patternfield }, [ comma, rest ], closebrace 
+     *              | opencue, patternitem, { comma, patternitem }, [ comma, rest, [ identifier ] ], closecue ;
+     * patternfield := identifier, [ cursor, patternitem ] ;
+     * patternitem  := identifier | pattern ;
+     */
+    private Pattern parsePattern() {
+        Token bracket = advance(); // @HINT: consume the `LBRACE` or `LBRACKET` token and keep it
+        boolean isArray = bracket.getType() == LBRACKET;
+        TokenType end = isArray ? RBRACKET : RBRACE;
+        List<PatternItem> items = new ArrayList<>();
+        Token rest = null, restName = null;
+
+        enterNesting();
+        while (!check(end)) {
+            if (check(REST)) {
+                rest = advance();
+                if (check(IDENTIFIER)) {
+                    if (!isArray) error(peek(), "`...` cannot have a name between '{' and '}'; only the rest of an array is a value of its own");
+                    restName = advance();
+                }
+                break;
+            }
+            if (!isArray) {
+                Token field = expect(IDENTIFIER, "Expected [field name] or `...`");
+                items.add(consumeIf(COLON) ? parsePatternItem(field) : new PatternItem(field, field, null));
+            } else {
+                items.add(parsePatternItem(peek()));
+            }
+            if (!consumeIf(COMMA)) break;
+        }
+        nesting--;
+        expect(end, rest != null ? "Expected '" + (isArray ? "]" : "}") + "' after `...`"
+            : "Expected '" + (isArray ? "]" : "}") + "' or ',' in [pattern]");
+        if (items.isEmpty() && restName == null) error(bracket, "A pattern has to take at least one value");
+        return new Pattern(bracket, isArray, items, rest, restName);
+    }
+
+    private PatternItem parsePatternItem(Token field) {
+        if (matchAny(LBRACE, LBRACKET)) return new PatternItem(field, null, parsePattern());
+        return new PatternItem(field, expect(IDENTIFIER, "Expected [variable name] or [pattern]"), null);
+    }
+
+    /**
+     * Turn a pattern into declarations that read from the value one by one.
+     *
+     * @HINT: The names with a `$` cannot clash, because no program can write them.
+     */
+    private Destructuring takeApart(Pattern pattern, Token keyword, Expr value) {
+        Token at = pattern.bracket();
+        Token hidden = new Token(IDENTIFIER, "$pattern:" + at.getLineNumber() + ":" + at.getColumnNumber(), at.getLineNumber(), at.getColumnNumber());
+        Token constant = new Token(CONST, "const", at.getLineNumber(), at.getColumnNumber());
+        VariableDeclaration source = new VariableDeclaration(constant, false, List.of(new Declarator(hidden, null, null, at, value)));
+
+        List<Stmt> parts = new ArrayList<>();
+        List<Token> names = new ArrayList<>();
+        for (PatternItem item : pattern.items()) {
+            Expr part = pattern.isArray() ? new Index(new Variable(hidden), numberAt(names.size(), item.field()), item.field())
+                : new FieldAccess(new Variable(hidden), item.field());
+            names.add(item.field());
+            if (item.inner() != null) {
+                parts.add(takeApart(item.inner(), keyword, part));
+            } else if (!item.name().getImage().equals("_")) {
+                parts.add(new VariableDeclaration(keyword, false, List.of(new Declarator(item.name(), null, null, item.name(), part))));
+            }
+        }
+        if (pattern.restName() != null) {
+            Token dots = pattern.rest();
+            Call length = new Call(new Token(IDENTIFIER, "length", dots.getLineNumber(), dots.getColumnNumber()),
+                new Variable(hidden), List.of(), dots, List.of());
+            Call slice = new Call(new Token(IDENTIFIER, "slice", dots.getLineNumber(), dots.getColumnNumber()),
+                new Variable(hidden), List.of(), dots, List.of(numberAt(names.size(), dots), length));
+            parts.add(new VariableDeclaration(keyword, false,
+                List.of(new Declarator(pattern.restName(), null, null, dots, slice))));
+        }
+        return new Destructuring(at, pattern.isArray(), source, names, pattern.rest(), parts);
+    }
+
+    private Literal numberAt(long number, Token at) {
+        return new Literal(new Token(INT_LITERAL, String.valueOf(number), at.getLineNumber(), at.getColumnNumber()), number, ".int");
     }
 
     private If parseIf() {
@@ -1220,6 +1372,12 @@ public class Parser {
             case MATCH -> {
                 return parseMatch();
             }
+            case DEF -> {
+                /* anonymousfunction := def, [ effectmarker ], parameters, returnsignature, block ; */
+                Token keyword = advance();
+                boolean marked = parseEffectMarker();
+                return new AnonymousFunction(parseAnonymousFunction(keyword, marked));
+            }
             case IDENTIFIER -> {
                 return new Variable(advance());
             }
@@ -1254,6 +1412,23 @@ public class Parser {
                 setExpectationForLookAhead("Expected [expression]");
                 return null;
             }
+        }
+    }
+
+    /** A function inside an expression starts afresh: it is in no `defer` block, and `a:b` can be read as a field again. */
+    private Function parseAnonymousFunction(Token keyword, boolean marked) {
+        boolean outerAccess = fieldAccessAllowed, outerDefer = insideDefer, outerInit = insideInit;
+        fieldAccessAllowed = true;
+        insideDefer = insideInit = false;
+        enterNesting();
+        try {
+            if (!check(LPAREN)) setExpectationForLookAhead("Expected '(' after `def`, because a function inside an expression has no name");
+            return parseFunctionRest(keyword, false, marked);
+        } finally {
+            nesting--;
+            fieldAccessAllowed = outerAccess;
+            insideDefer = outerDefer;
+            insideInit = outerInit;
         }
     }
 
@@ -1356,7 +1531,7 @@ public class Parser {
 
     /**
      * supercallee    := super, [ cursor, identifier ], joiner, ( "init" | "entry" ) ;
-     * callexpression := call, cursor, ( supercallee | [ place, joiner ], ( identifier | new ), [ typearguments ] ),
+     * callexpression := call, cursor, ( supercallee | place | [ place, joiner ], ( identifier | new ), [ typearguments ] ),
      *                   openbracket, [ assignment, { comma, assignment } ], closebracket ;
      */
     private Call parseCallExpression() {
@@ -1366,14 +1541,14 @@ public class Parser {
 
         Token name = advance();
         Expr callee = null;
-        boolean isSuper = name.getType() == SUPER;
+        boolean isSuper = name.getType() == SUPER, onValue = false;
         if (isSuper && !matchAny(COLON, JOINER)) {
             setExpectationForLookAhead("Expected '::' after `super`");
         }
 
         if (matchAny(COLON, LBRACKET, JOINER)) {
             callee = new Variable(name);
-            while (!check(JOINER)) {
+            while (!check(JOINER) && !(check(LPAREN) && !isSuper && !(callee instanceof Variable))) {
                 if (isFieldAccessAhead()) {
                     advance();
                     callee = new FieldAccess(callee, advance());
@@ -1383,14 +1558,18 @@ public class Parser {
                     expect(RBRACKET, "Expected ']' after [position]");
                     callee = new Index(callee, position, bracket);
                 } else {
-                    setExpectationForLookAhead("Expected '::' before [function name]");
+                    setExpectationForLookAhead(callee instanceof Variable ? "Expected '::' before [function name]" : "Expected '::' or '('");
                 }
             }
-            advance(); // @HINT: consume the `JOINER` token and discard it
-            if (!matchAny(IDENTIFIER, NEW)) {
-                setExpectationForLookAhead("Expected [function name] or `new` after '::'");
+            onValue = !consumeIf(JOINER);
+            if (onValue) {
+                name = callee.getAnchor();
+            } else {
+                if (!matchAny(IDENTIFIER, NEW)) {
+                    setExpectationForLookAhead("Expected [function name] or `new` after '::'");
+                }
+                name = advance();
             }
-            name = advance();
             if (isSuper && !name.getImage().equals("init") && !name.getImage().equals("entry")) {
                 error(name, "Expected `init` or `entry` after `super::`; call other functions of a parent with `self::`");
             }
@@ -1413,7 +1592,7 @@ public class Parser {
         }
         Token paren = expect(RPAREN, "Expected ')' or ',' after [function argument]");
 
-        return new Call(name, callee, typeArguments, paren, args);
+        return new Call(name, callee, typeArguments, paren, args, onValue);
     }
 
     /**
@@ -1462,24 +1641,31 @@ public class Parser {
         List<MatchArm> arms = new ArrayList<>();
         do {
             if (check(RBRACE)) break;
-            arms.add(parseMatchArm());
+            arms.add(parseMatchArm(subject));
         } while (consumeIf(COMMA));
 
         expect(RBRACE, "Expected '}' or ',' after [match item]");
         return new Match(token, subject, type, variant, arms);
     }
 
-    private MatchArm parseMatchArm() {
+    private MatchArm parseMatchArm(Variable subject) {
         Token first = peek();
         TypeRef type = null;
         Token variant = null;
         Expr literal = null;
+        Destructuring pattern = null;
         boolean catchAll = false;
 
         if (matchAny(TYPE_NAMES)) {
             type = parseType();
             if (consumeIf(TERK)) {
                 variant = expect(IDENTIFIER, "Expected [enum item name] after `of`");
+            }
+            if (matchAny(LBRACE, LBRACKET)) {
+                Pattern parsed = parsePattern();
+                Token at = parsed.bracket();
+                pattern = takeApart(parsed, new Token(CONST, "const", at.getLineNumber(), at.getColumnNumber()),
+                    new Variable(subject.getIdentifier()));
             }
         } else if (check(IDENTIFIER) && first.getImage().equals("_")) {
             advance();
@@ -1490,20 +1676,20 @@ public class Parser {
         expect(DIRECTED, "Expected '=>' after [match pattern]");
 
         if (!check(LBRACE)) {
-            return new MatchArm(first, type, variant, literal, catchAll, parseInsideBrackets(), null);
+            return new MatchArm(first, type, variant, pattern, literal, catchAll, parseInsideBrackets(), null);
         }
 
         /* @HINT: `{ x * 2 }` is a value while `{ x = 2; }` is a block; only the end tells them apart */
-        Expr value = isStatementStart(peekSecond().getType()) && peekSecond().getType() != MATCH ? null : attempt(() -> {
+        Expr value = isStatementStart(peekSecond().getType()) && peekSecond().getType() != MATCH && peekSecond().getType() != DEF ? null : attempt(() -> {
             advance();
             Expr inner = parseInsideBrackets();
             expect(RBRACE, "Expected '}'");
             return inner;
         });
         if (value != null) {
-            return new MatchArm(first, type, variant, literal, catchAll, value, null);
+            return new MatchArm(first, type, variant, pattern, literal, catchAll, value, null);
         }
-        return new MatchArm(first, type, variant, literal, catchAll, null, parseBlock("`match`", ReturnOwner.MATCH_ARM));
+        return new MatchArm(first, type, variant, pattern, literal, catchAll, null, parseBlock("`match`", ReturnOwner.MATCH_ARM));
     }
 
     /* =========================

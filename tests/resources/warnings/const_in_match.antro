@@ -1,0 +1,7 @@
+# mode: dev
+# expect: `value` is a `const`, so what is inside it should not change
+struct Box { size .int };
+begin: (void)
+  const value .any = Box[size = 1];
+  match (value .any) { .Box => { value:size = 2; }, _ => { } };
+end;

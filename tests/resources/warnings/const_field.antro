@@ -1,0 +1,8 @@
+# mode: dev
+# expect: `user` is a `const`, so what is inside it should not change
+struct Name { first .str };
+struct User { name .Name, age .int };
+begin: (void)
+  const user = User[name = Name[first = "Ada"], age = 36];
+  user:name:first = "Grace";
+end;

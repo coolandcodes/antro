@@ -119,6 +119,11 @@ public class ExpressionSubTreePrinter implements Expr.Visitor<String> {
     }
 
     @Override
+    public String visitAnonymousFunction(AnonymousFunction expr) {
+        return "(def)";
+    }
+
+    @Override
     public String visitMatch(Match expr) {
         return group("match", expr.getSubject());
     }

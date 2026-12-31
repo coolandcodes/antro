@@ -1,0 +1,33 @@
+require: "sys.module/io";
+require: "sys.module/str";
+require: "collections.module";
+def: count(n .int) .int {
+  var map = call: newHashMap<.int, .int>(32);
+  for (i in 32) { call: mapSet(map, i * n, i); }
+  var all .int = 0;
+  for (i in 32) { all += call: mapGet(map, i * n, 0); }
+  retn all;
+};
+def: line(n .int) .int {
+  var line = call: newDeque<.int>(16);
+  for (i in 100) { if ((call: dequeLength(line)) == 16) { call: popFront(line); } call: pushBack(line, i * n); }
+  retn call: dequeAt(line, 0);
+};
+def: words(n .int) .int {
+  var map = call: newHashMap<.str, .int>(8);
+  for (i in 8) { call: mapSet(map, f"{i}", i); }
+  retn call: mapGet(map, "5", 0);
+};
+def: tree(n .int) .int {
+  var t = call: newTree<.int, .int>(16);
+  for (i in 16) { call: treeSet(t, i * n, i); }
+  retn call: treeGet(t, 5 * n, 0);
+};
+begin: (void) void
+  var all .long = 0;
+  for (i in 200) { all += call: count(i); all += call: line(i); all += call: words(i); all += call: tree(i); }
+  call: print(all);
+  var full = call: newHashMap<.str, .str>(2);
+  defer { pause (err .Err) { call: print(err:message); } }
+  for (i in 3) { call: mapSet(full, f"{i}", f"{i}{i}"); }
+end;

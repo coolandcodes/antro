@@ -1,0 +1,9 @@
+# mode: dev
+# expect: `f` is `.fn(.int) .int`, but this value is `.fn(.int) .int ->> .Err`
+require: "sys.module/io";
+require: "errors.module";
+def: UNSAFE_half(x .int) .int ->> .Err { var err = call: Error::new("no"); if (x > 1) { eject_on err; } retn x; };
+begin: (void) void
+  const f .fn(.int) .int = UNSAFE_half;
+  call: print(call: f(1));
+end;

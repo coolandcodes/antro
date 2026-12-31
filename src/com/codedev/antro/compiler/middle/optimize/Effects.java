@@ -40,7 +40,7 @@ final class Effects {
         "antro_alloc_block", "antro_arr_new", "antro_arr_length", "antro_arr_contains", "antro_arr_join",
         "antro_str_concat", "antro_to_str", "antro_any_equal", "antro_any_is",
         "antro_error_new", "antro_err_message", "antro_err_cause", "antro_err_is_ejected", "antro_err_unwrap",
-        "antro_get_type", "antro_copy", "antro_is_remote", "antro_region_depth",
+        "antro_get_type", "antro_copy", "antro_clone", "antro_own", "antro_is_remote", "antro_region_depth",
         "fabs", "pow", "sqrt", "floor", "ceil", "round", "sin", "cos", "tan", "asin", "acos", "atan", "atan2",
         "exp", "log", "log2", "log10"
     );
@@ -54,7 +54,7 @@ final class Effects {
     /** Functions of the runtime that have an effect but never panic. */
     private static final Set<String> ONLY_WRITE = Set.of(
         "antro_panic_again", "antro_eject", "antro_report", "antro_take_panic", "antro_send", "antro_message_new", "antro_message_free",
-        "antro_copy_any", "antro_arr_reverse", "antro_actor_new", "antro_actor_supervise",
+        "antro_stack_drop", "antro_copy_any", "antro_clone_any", "antro_own_any", "antro_arr_reverse", "antro_actor_new", "antro_actor_supervise",
         "antro_region_enter", "antro_region_leave", "antro_region_reset", "antro_yield_now"
     );
 
@@ -101,6 +101,7 @@ final class Effects {
                         /* @HINT: A function that calls itself might never end */
                         loops |= call.callee().equals(function.getName()) || (facts.containsKey(call.callee()) && facts.get(call.callee()).loops());
                     }
+                    case Instruction.CallValue call -> panics = writes = loops = true;
                     default -> { }
                 }
             }

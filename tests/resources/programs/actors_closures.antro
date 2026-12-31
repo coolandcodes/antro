@@ -1,0 +1,45 @@
+require: "sys.module/io";
+require: "sys.module/str";
+require: "errors.module";
+require: "actors.module";
+
+trait Worker { run (step .fn(.int) .int, times .int) .int, make (n .int) .fn(.int) .int };
+trait Listener { hear (text .str) .int };
+
+impl Runner on Worker, Actor {
+  init (void) void { priv |> total .int = 0; priv |> last .fn(.int) .int = def (x) { retn x; }; }
+  publ |> self&: run (step .fn(.int) .int, times .int) .int {
+    for (i in times) { self:total = call: step(self:total); }
+    self:last = step;
+    if (self:total > 1000) { var err = call: Error::new("too much"); panic_on err; }
+    retn call: self:last(0);
+  };
+  publ |> self&: make (n .int) .fn(.int) .int {
+    const total .int = self:total;
+    const names .str[] = @{ "a", f"b{n}" };
+    retn def (x .int) .int { retn x + n + total + call: names::length(); };
+  };
+};
+
+impl Bell on Listener {
+  init ($tone .str) void {
+    priv |> tone = $tone;
+    priv |> answer .fn(.str) .str = def (text) { retn text + "/" + $tone; };
+  }
+  publ |> self&: hear (text .str) .int {
+    const longer = def (more .str) .str { retn (call: self:answer(more)) + self:tone; };
+    const full .str = call: longer(text);
+    retn call: full::length();
+  };
+};
+
+begin: (void) void
+  const runner .Worker = call: Runner::spawn();
+  const by .int = 3;
+  const label .str = f"by {by}";
+  call: print(call: runner::run(def (x) { retn x + by + call: label::length(); }, 4));
+  const made = call: runner::make(10);
+  call: print(call: made(1));
+  const bell .Listener = call: Bell::new("ding");
+  call: print(call: bell::hear("ab"));
+end;

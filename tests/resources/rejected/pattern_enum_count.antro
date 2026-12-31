@@ -1,0 +1,10 @@
+# mode: dev
+# expect: `YES` has 1 value(s), but the pattern takes 2
+require: "sys.module/io";
+struct User { id .int, name .str };
+enum Found { publ YES (.str), publ NO };
+begin: (void)
+  const user = User[id = 1, name = "a"];
+  const found = Found:NO;
+  match (found .Found) { .Found of YES [a, b] => { call: print(a); }, _ => { } };
+end;

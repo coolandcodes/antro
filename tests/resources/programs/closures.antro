@@ -1,0 +1,85 @@
+require: "sys.module/io";
+require: "sys.module/str";
+require: "errors.module";
+
+struct Point { x .int, y .int };
+struct Button { title .str, onPress <%IO> .fn(.str) void };
+
+def: double(x .int) .int { retn x * 2; };
+def: apply(f .fn(.int) .int, x .int) .int { retn call: f(x); };
+def: map<T, U>(items T[], f .fn(T) U) U[] {
+  var found U[] = @{};
+  for (item in items) { call: found::push(call: f(item)); }
+  retn found;
+};
+def: keep<T>(items T[], test .fn(T) .bool) T[] {
+  var found T[] = @{};
+  for (item in items) { if (call: test(item)) { call: found::push(item); } }
+  retn found;
+};
+def: adder(n .int) .fn(.int) .int { retn def (x .int) .int { retn x + n; }; };
+def: compose(f .fn(.int) .int, g .fn(.int) .int) .fn(.int) .int {
+  retn def (x) { retn call: g(call: f(x)); };
+};
+def: UNSAFE_half(x .int) .int ->> .Err {
+  if (x % 2 != 0) { var err = call: Error::new("odd"); eject_on err; }
+  retn x / 2;
+};
+def: UNSAFE_twice(f .fn(.int) .int ->> .Err, x .int) .int ->> .Err {
+  var err = call: Error::new("twice failed");
+  const once .int = call: f(x) -> eject_on err;
+  retn call: f(once) -> eject_on err;
+};
+const triple = def (x .int) .int { retn x * 3; };
+const table (.fn(.int) .int)[] = @{ double, triple, def (x) { retn x - 1; } };
+
+begin: (void) void
+  call: print(call: apply(double, 21));
+  call: print(call: apply(triple, 5));
+  const add5 = call: adder(5);
+  call: print(call: add5(10));
+  const both = call: compose(add5, double);
+  call: print(call: both(1));
+
+  const names .str[] = @{ "ann", "bob", "cy" };
+  const greeting .str = f"hello {call: names::length()}";
+  const lines = call: map(names, def (name .str) .str { retn greeting + " " + name; });
+  call: print(call: lines::join(", "));
+  call: print(call: map(@{ 1, 2, 3 }, double));
+  const least .int = 2;
+  call: print(call: keep(@{ 1, 2, 3, 4 }, def (n) { retn n >= least; }));
+
+  for (step in table) { call: print(call: step(10)); }
+  call: print(call: table[1](7));
+
+  var base .int = 100;
+  var raise (x .int) .int { retn x + base; };
+  base = 5;
+  call: print(call: raise(1));
+  var countdown (n .int) .int { if (n <= 0) { retn base; } retn call: countdown(n - 1); };
+  call: print(call: countdown(3));
+
+  const button = Button[title = "ok", onPress = def (text) { call: print(f"{greeting}: {text}"); }];
+  call: button:onPress("pressed");
+  call: print(button);
+
+  var spare &.fn(.int) .int = null;
+  if (spare == null) { spare = double; }
+  if (spare != null) { call: print(call: spare(4)); }
+
+  var err = call: Error::new("main");
+  call: print(call: UNSAFE_twice(UNSAFE_half, 12) -> eject_on err -> use { retn -1; });
+  call: print(call: UNSAFE_twice(UNSAFE_half, 6) -> eject_on err -> use { call: print(err:message); retn -1; });
+
+  var points .Point[] = @{ Point[x = 1, y = 2], Point[x = 3, y = 4] };
+  const at = def (i .int) .Point { retn points[i]; };
+  var copy = call: at(1);
+  copy:x = 50;
+  call: print(copy:x);
+  const again = call: at(1);
+  call: print(again:x);
+  const nested = def (a .int) .fn(.int) .int { retn def (b .int) .int { retn a + b + base + (call: at(0)):y; }; };
+  const inner = call: nested(1000);
+  call: print(call: inner(10));
+  defer { call: print(call: inner(0)); }
+end;

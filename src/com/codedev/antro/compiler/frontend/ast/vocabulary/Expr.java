@@ -1,5 +1,6 @@
 package com.codedev.antro.compiler.frontend.ast.vocabulary;
 
+import com.codedev.antro.compiler.frontend.ast.rules.AnonymousFunction;
 import com.codedev.antro.compiler.frontend.ast.rules.Binary;
 import com.codedev.antro.compiler.frontend.ast.rules.Unary;
 import com.codedev.antro.compiler.frontend.ast.rules.Literal;
@@ -44,6 +45,7 @@ public abstract class Expr implements Attribution {
         R visitArrayLiteral(ArrayLiteral expr);
         R visitStructLiteral(StructLiteral expr);
         R visitMatch(Match expr);
+        R visitAnonymousFunction(AnonymousFunction expr);
     }
 
     public abstract <R> R accept(Visitor<R> visitor);

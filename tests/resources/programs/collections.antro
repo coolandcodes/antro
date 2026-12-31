@@ -1,0 +1,95 @@
+require: "sys.module/io";
+require: "sys.module/str";
+require: "collections.module";
+
+struct Point { x .int, y .int };
+
+def: next(seed .int) .int { retn (seed * 1103 + 12345) % 65536; };
+
+# Compare a map and a tree with two plain arrays while keys come and go
+def: compare(limit .int) void {
+  var map = call: newHashMap<.int, .str>(limit);
+  var tree = call: newTree<.int, .str>(limit);
+  var keys .int[] = @{};
+  var values .str[] = @{};
+  var seed .int = 7;
+  var wrong .int = 0;
+  for (turn in 3000) {
+    seed = call: next(seed);
+    const key .int = seed / 16 % 60;
+    var at .int = -1;
+    for (i in call: keys::length()) { if (keys[i] == key) { at = i; } }
+    if (seed / 1024 % 5 < 3) {
+      const value .str = f"{turn}";
+      call: mapSet(map, key, value);
+      call: treeSet(tree, key, value);
+      if (at < 0) { call: keys::push(key); call: values::push(value); } else { values[at] = value; }
+    } else {
+      const wasThere = call: mapRemove(map, key);
+      if (wasThere != (at >= 0)) { wrong += 1; }
+      if ((call: treeRemove(tree, key)) != wasThere) { wrong += 1; }
+      if (at >= 0) {
+        const lastKey = call: keys::pop();
+        const lastValue = call: values::pop();
+        if (at < call: keys::length()) { keys[at] = lastKey; values[at] = lastValue; }
+      }
+    }
+    if ((call: mapLength(map)) != call: keys::length() || (call: treeLength(tree)) != call: keys::length()) { wrong += 1; }
+    if (turn % 50 == 0) {
+      for (i in call: keys::length()) {
+        if ((call: mapGet(map, keys[i], "none")) != values[i]) { wrong += 1; }
+        if ((call: treeGet(tree, keys[i], "none")) != values[i]) { wrong += 1; }
+      }
+      var before .int = -1;
+      for (index in call: treeIndices(tree)) { if (tree:keys[index] <= before) { wrong += 1; } before = tree:keys[index]; }
+    }
+  }
+  call: print(f"{call: mapLength(map)} keys, {wrong} wrong");
+};
+
+begin: (void)
+  call: compare(0);
+  call: compare(64);
+
+  var ages = call: newHashMap<.str, .int>(0);
+  for (i in 20) { call: mapSet(ages, f"name {i}", i); }
+  call: mapSet(ages, "name 3", 300);
+  call: print(call: mapGet(ages, "name 3", -1));
+  call: print(call: mapGet(ages, "name 99", -1));
+  call: print(call: mapRemove(ages, "name 0"));
+  call: print(call: mapHas(ages, "name 0"));
+  var sum .int = 0;
+  for (age in ages:values) { sum += age; }
+  call: print(sum);
+  call: mapClear(ages);
+  call: print(call: mapLength(ages));
+
+  var places = call: newHashMap<.str, .Point>(4);
+  call: mapSet(places, "home", Point[x = 1, y = 2]);
+  call: mapSet(places, "work", Point[x = 3, y = 4]);
+  const at = call: mapIndexOf(places, "work");
+  call: print(places:values[at]:x);
+
+  var line = call: newDeque<.str>(0);
+  for (i in 10) { call: pushBack(line, f"b{i}"); call: pushFront(line, f"f{i}"); }
+  call: print(call: popFront(line));
+  call: print(call: popBack(line));
+  call: print(call: dequeAt(line, 8));
+  call: print(call: dequeAt(line, 9));
+  var all .str = "";
+  while ((call: dequeLength(line)) > 0) { all += call: popFront(line); if ((call: dequeLength(line)) > 0) { all += call: popBack(line); } }
+  call: print(all);
+
+  var last = call: newRingBuffer<.int>(3);
+  for (i in 10) { call: ringPush(last, i); }
+  call: print(f"{call: ringAt(last, 0)} {call: ringAt(last, 1)} {call: ringAt(last, 2)} of {call: ringLength(last)}");
+  call: print(call: ringPop(last));
+
+  var words = call: newTree<.str, .int>(0);
+  for (word in @{ "pear", "fig", "apple", "plum", "kiwi" }) { call: treeSet(words, word, call: word::length()); }
+  for (index in call: treeIndices(words)) { call: printInline(f"{words:keys[index]}={words:values[index]} "); }
+  call: print("");
+  call: print(words:keys[call: treeFirst(words)] + " to " + words:keys[call: treeLast(words)]);
+  call: print(call: treeRemove(words, "fig"));
+  call: print(call: treeIndexOf(words, "fig"));
+end;

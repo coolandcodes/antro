@@ -1,6 +1,8 @@
 package com.codedev.antro.compiler.frontend.ast.support;
 
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 import com.codedev.antro.compiler.frontend.ast.rules.Function;
 import com.codedev.antro.compiler.frontend.typing.TypePiece;
@@ -28,6 +30,15 @@ public final class CallableTypeSymbol extends Symbol {
     private Role role = Role.FUNCTION;
     private ComplexTypeSymbol receiver = null;
     private ImplementationSymbol owner = null;
+    private CallableTypeSymbol enclosing = null;
+    private TypePiece valueType = null;
+    private CallableTypeSymbol target = null;
+    private boolean effectful = false;
+    private String copyName = null;
+    private String home = "";
+
+    /** The variables of the function around this one that it uses, and what they are called in here. */
+    private final Map<BasicTypeSymbol, BasicTypeSymbol> captures = new LinkedHashMap<>();
 
     /** What a call to the function means. Everything but a plain function takes `self` first. */
     public enum Role {
@@ -41,7 +52,11 @@ public final class CallableTypeSymbol extends Symbol {
         /** `Name::new(...)` */
         CREATE,
         /** `Name::spawn(...)` */
-        SPAWN
+        SPAWN,
+        /** A function that has an environment: one without a name, or a local one that uses variables around it. */
+        CLOSURE,
+        /** Whatever function a value stands for. */
+        VALUE
     }
 
     /**
@@ -88,6 +103,86 @@ public final class CallableTypeSymbol extends Symbol {
 
     public ImplementationSymbol getOwner() {
         return owner;
+    }
+
+    /** Call whatever function a value of this type stands for. */
+    public static CallableTypeSymbol onValue(String name, TypePiece type, CallableTypeSymbol target) {
+        TypePiece.Signature signature = type.getSignature();
+        CallableTypeSymbol symbol = new CallableTypeSymbol(
+            name, signature.parameters(), signature.result(), signature.ejects(), null, null, null);
+        symbol.role = Role.VALUE;
+        symbol.valueType = type;
+        symbol.target = target;
+        return symbol;
+    }
+
+    /** The type of the value that a call goes through. */
+    public TypePiece getValueType() {
+        return valueType;
+    }
+
+    /** The function that a value is sure to be, or null. */
+    public CallableTypeSymbol getTarget() {
+        return target;
+    }
+
+    /** The function around a local one; null for all others. */
+    public CallableTypeSymbol getEnclosing() {
+        return enclosing;
+    }
+
+    public void setEnclosing(CallableTypeSymbol enclosing) {
+        this.enclosing = enclosing;
+    }
+
+    public Map<BasicTypeSymbol, BasicTypeSymbol> getCaptures() {
+        return captures;
+    }
+
+    /** Whether the function is allowed to do I/O: it has the marker, or the place that it is written for says so. */
+    public boolean isEffectful() {
+        return effectful;
+    }
+
+    public void allowEffects() {
+        this.effectful = true;
+    }
+
+    /** The type of the function as a value. */
+    public TypePiece asValueType() {
+        return TypePiece.function(parameterTypes, returnType, ejects, effectful);
+    }
+
+    /**
+     * Note that this is a copy of a generic function.
+     *
+     * @param copyName its name, with the unique names of its types.
+     * @param home where the generic function is, when that is inside another function.
+     */
+    public void markCopy(String copyName, String home) {
+        this.copyName = copyName;
+        this.home = home;
+    }
+
+    /** Whether this is a copy of a generic function, or is inside one. Every file that uses it gets its own. */
+    public boolean isCopy() {
+        return copyName != null || (enclosing != null && enclosing.isCopy());
+    }
+
+    /** A name that no other function in the program has. It only changes when the source does. */
+    public String getUniqueName() {
+        String title = copyName == null ? name : copyName;
+        if (receiver instanceof ImplementationSymbol self) {
+            return self.getUniqueName() + (owner == self ? "" : "." + owner.getUniqueName()) + "." + title;
+        }
+        boolean isLocal = definition != null && !definition.isGlobal();
+        String at = isLocal ? ":" + definition.getName().getLineNumber() + ":" + definition.getName().getColumnNumber() : "";
+        return (enclosing != null ? enclosing.getUniqueName() + "/" : fileName + ":" + home) + title + at;
+    }
+
+    /** From now on the function needs its environment. */
+    public void makeClosure() {
+        this.role = Role.CLOSURE;
     }
 
     public List<TypePiece> getParameterTypes() {

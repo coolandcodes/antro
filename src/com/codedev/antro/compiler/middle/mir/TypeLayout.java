@@ -3,6 +3,7 @@ package com.codedev.antro.compiler.middle.mir;
 import java.util.List;
 
 import com.codedev.antro.compiler.frontend.ast.support.ComplexTypeSymbol;
+import com.codedev.antro.compiler.frontend.ast.support.Symbol;
 
 /*
  * Antro Compiler Project
@@ -24,6 +25,13 @@ import com.codedev.antro.compiler.frontend.ast.support.ComplexTypeSymbol;
 public record TypeLayout(Object identity, ComplexTypeSymbol declaration, List<MirType> fields, List<Integer> tags, boolean isActor) {
 
     public static final int NO_TAG = -2;
+
+    /** What the runtime calls the type of a function that is a value. */
+    public static final ComplexTypeSymbol FUNCTION = new ComplexTypeSymbol("function", Symbol.Kind.STRUCT, null);
+
+    /** A function without an environment. One with an environment starts the same: its type, and the address of its code. */
+    public static final TypeLayout PLAIN_FUNCTION = new TypeLayout(
+        "function", FUNCTION, List.of(MirType.POINTER, MirType.POINTER), List.of(NO_TAG, NO_TAG), false);
 
     /** Whether a field can hold a reference to a value that is counted. */
     public boolean isCounted(int index) {

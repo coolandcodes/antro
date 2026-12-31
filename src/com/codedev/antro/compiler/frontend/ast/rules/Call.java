@@ -22,13 +22,21 @@ public final class Call extends Expr {
     private final List<TypeRef> typeArguments;
     private final Token closingParen;
     private final List<Expr> arguments;
+    private final boolean onValue;
 
     public Call(Token identifier, Expr callee, List<TypeRef> typeArguments, Token closingParen, List<Expr> arguments) {
+        this(identifier, callee, typeArguments, closingParen, arguments, false);
+    }
+
+    public Call(
+        Token identifier, Expr callee, List<TypeRef> typeArguments, Token closingParen, List<Expr> arguments, boolean onValue
+    ) {
         this.identifier = identifier;
         this.callee = callee;
         this.typeArguments = List.copyOf(typeArguments);
         this.closingParen = closingParen;
         this.arguments = List.copyOf(arguments);
+        this.onValue = onValue;
     }
 
     @Override
@@ -48,6 +56,11 @@ public final class Call extends Expr {
     /** Can be null. */
     public final Expr getCallee() {
         return callee;
+    }
+
+    /** Whether the callee itself is the function, as in `call: self:handler(1)` and `call: steps[0](1)`. */
+    public final boolean isOnValue() {
+        return onValue;
     }
 
     /** What stands between `<` and `>` after the name of a generic function. */

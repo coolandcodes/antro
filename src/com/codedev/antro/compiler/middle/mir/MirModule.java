@@ -13,13 +13,14 @@ import java.util.Map;
  */
 
 /**
- * The whole program in the mid-level IR.
+ * The whole program in the mid-level IR, or what comes from one source file.
  */
 public final class MirModule {
 
     private final Map<String, MirFunction> functions = new LinkedHashMap<>();
     private final List<Value.Global> globals = new ArrayList<>();
     private boolean usesActors = false;
+    private boolean isPart = false;
 
     public void add(MirFunction function) {
         functions.put(function.getName(), function);
@@ -36,6 +37,15 @@ public final class MirModule {
 
     public List<Value.Global> getGlobals() {
         return globals;
+    }
+
+    /** Whether this is only a part of the program, so that functions can also be in another part. */
+    public boolean isPart() {
+        return isPart;
+    }
+
+    public void markPart() {
+        isPart = true;
     }
 
     /** Whether the program starts any actors, and so needs fibres and their checks. */

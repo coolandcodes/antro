@@ -1,0 +1,14 @@
+# mode: dev
+# expect: `a` was moved on line 11
+require: "sys.module/io";
+struct Box { text .str };
+def: change(box .Box) void { box:text = "x"; };
+def: deeper(box .Box) void { call: change(box); };
+
+begin: (void)
+  var a = Box[text = "a"]; var all .Box[] = @{};
+  if (call: all::length() == 0) {
+    call: all::push(a);
+  }
+  call: print(a:text);
+end;

@@ -35,6 +35,11 @@ public final class LexicalScopeChain {
         return symbols.putIfAbsent(name, symbol) == null;
     }
 
+    /** Let a name of this scope stand for something else from now on. */
+    public void replace(String name, Symbol symbol) {
+        symbols.put(name, symbol);
+    }
+
     public Symbol resolveLocal(String name) {
         if (symbols.containsKey(name)) {
             return symbols.get(name);

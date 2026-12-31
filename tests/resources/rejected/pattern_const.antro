@@ -1,0 +1,10 @@
+# mode: dev
+# expect: cannot be changed after it has a value
+require: "sys.module/io";
+struct User { id .int, name .str };
+enum Found { publ YES (.str), publ NO };
+begin: (void)
+  const user = User[id = 1, name = "a"];
+  const found = Found:NO;
+  const { id, ... } = user; id = 2;
+end;

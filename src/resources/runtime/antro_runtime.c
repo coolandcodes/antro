@@ -512,6 +512,180 @@ void antro_start(int32_t argc, char **argv) {
     argumentValues = argv;
 }
 
+/* ============================
+   Copies
+   ============================ */
+
+/*
+ * @INFO: Two kinds of copies: those for another actor go into the memory of a
+ * message, and those that stay are new values of this actor. A copy has the
+ * same shape as the original, also when values in it refer to each other.
+ */
+
+typedef struct Copied {
+    const void *from;
+    void *to;
+    int64_t tag;
+} Copied;
+
+typedef struct Copies {
+    Copied *items;
+    int32_t *table; /* @HINT: positions in `items` plus one, found by the address */
+    int32_t count, space;
+    int isLocal;    /* whether the copy stays with this actor */
+    Copied few[16];
+} Copies;
+
+static uint32_t slot_of(const Copies *copies, const void *from) {
+    uint32_t mask = (uint32_t) copies->space * 2 - 1;
+    uint32_t slot = (uint32_t) (((uint64_t) (uintptr_t) from >> 4) * UINT64_C(0x9E3779B97F4A7C15) >> 32) & mask;
+    while (copies->table[slot] != 0 && copies->items[copies->table[slot] - 1].from != from) slot = (slot + 1) & mask;
+    return slot;
+}
+
+static void grow_copies(Copies *copies) {
+    int32_t space = copies->space * 2;
+    Copied *items = malloc((size_t) space * sizeof(Copied));
+    if (items == NULL) antro_out_of_memory();
+    memcpy(items, copies->items, (size_t) copies->count * sizeof(Copied));
+    if (copies->items != copies->few) free(copies->items);
+    free(copies->table);
+    copies->items = items;
+    copies->space = space;
+    copies->table = calloc((size_t) space * 2, sizeof(int32_t));
+    if (copies->table == NULL) antro_out_of_memory();
+    for (int32_t index = 0; index < copies->count; index++) copies->table[slot_of(copies, items[index].from)] = index + 1;
+}
+
+static void *copy_block(const Copies *copies, const void *from) {
+    const AntroBlock *source = ANTRO_BLOCK(from);
+    int64_t size = source->size;
+    AntroBlock *block = ANTRO_BLOCK(copies->isLocal ? antro_new(size, source->kind) : antro_new_outgoing(size, source->kind));
+    block->elementTag = source->elementTag;
+#if ANTRO_ACTORS
+    if (!copies->isLocal) block->stamp = 0; /* @HINT: belongs to no message yet, so the first change to it is noted */
+#endif
+    memcpy(block + 1, from, (size_t) size);
+    return block + 1;
+}
+
+/* Copy one value without what it points to, and put it on the list to finish it later. The caller gets a reference. */
+static void *copy_one(Copies *copies, void *from, int64_t tag) {
+    if (from == NULL) return NULL;
+    if (tag == ANTRO_TAG_STR) {
+        /* @HINT: Strings never change, but their count does. Those that are part of the program have none. */
+        const AntroStr *text = from;
+        if (ANTRO_BLOCK(from)->count < 0) return from;
+        if (copies->isLocal) {
+            antro_retain(from);
+            return from;
+        }
+        return copy_block(copies, text);
+    }
+#if ANTRO_ACTORS
+    if (tag == ANTRO_TAG_STRUCT) {
+        const AntroObject *object = from;
+        if (object->type->isActor && object->actor != NULL) return from; /* an actor goes by its address */
+    }
+#endif
+
+    if (copies->table != NULL) {
+        int32_t known = copies->table[slot_of(copies, from)];
+        if (known != 0) {
+            antro_retain(copies->items[known - 1].to);
+            return copies->items[known - 1].to;
+        }
+    } else {
+        for (int32_t index = 0; index < copies->count; index++) {
+            if (copies->items[index].from != from) continue;
+            antro_retain(copies->items[index].to);
+            return copies->items[index].to;
+        }
+    }
+    if (copies->count == copies->space) grow_copies(copies);
+
+    void *to = copy_block(copies, from);
+    copies->items[copies->count++] = (Copied) { from, to, tag };
+    if (copies->table != NULL) copies->table[slot_of(copies, from)] = copies->count;
+    return to;
+}
+
+static void copy_field(Copies *copies, void *place, int64_t tag) {
+    if (tag == -1) {
+        AntroAny *value = place;
+        if (value->tag >= ANTRO_TAG_STR) value->bits = (int64_t) (intptr_t) copy_one(copies, (void *) (intptr_t) value->bits, value->tag);
+    } else {
+        *(void **) place = copy_one(copies, *(void **) place, tag);
+    }
+}
+
+static void *copy_all(void *from, int64_t tag, int isLocal) {
+    Copies copies;
+    copies.isLocal = isLocal;
+    copies.items = copies.few;
+    copies.table = NULL;
+    copies.count = 0;
+    copies.space = 16;
+    void *result = copy_one(&copies, from, tag);
+
+    for (int32_t index = 0; index < copies.count; index++) {
+        Copied item = copies.items[index];
+        if (item.tag == ANTRO_TAG_ARR) {
+            AntroArr *array = item.to;
+            array->data = copy_block(&copies, array->data);
+            int32_t element = array->elementTag;
+            if (element != -1 && element < ANTRO_TAG_STR) continue;
+            for (int64_t position = 0; position < array->length; position++) {
+                copy_field(&copies, array->data + position * array->elementSize, element);
+            }
+        } else if (item.tag == ANTRO_TAG_ERR) {
+            AntroErr *error = item.to;
+            error->message = copy_one(&copies, error->message, ANTRO_TAG_STR);
+            error->note = copy_one(&copies, error->note, ANTRO_TAG_STR);
+            error->cause = copy_one(&copies, error->cause, ANTRO_TAG_ERR);
+        } else {
+            const AntroType *type = ((AntroObject *) item.to)->type;
+            for (int32_t field = 0; field < type->fieldCount; field++) {
+                copy_field(&copies, (char *) item.to + type->fields[field].offset, type->fields[field].tag);
+            }
+        }
+    }
+    if (copies.items != copies.few) free(copies.items);
+    free(copies.table);
+    return result;
+}
+
+void *antro_copy(void *from, int32_t tag) {
+    return copy_all(from, tag, 0);
+}
+
+void antro_copy_any(AntroAny *value) {
+    if (value->tag >= ANTRO_TAG_STR) value->bits = (int64_t) (intptr_t) copy_all((void *) (intptr_t) value->bits, value->tag, 0);
+}
+
+/* A copy that the caller can change without changing the original. */
+void *antro_clone(void *from, int32_t tag) {
+    return copy_all(from, tag, 1);
+}
+
+void antro_clone_any(AntroAny *value) {
+    if (value->tag >= ANTRO_TAG_STR) value->bits = (int64_t) (intptr_t) copy_all((void *) (intptr_t) value->bits, value->tag, 1);
+}
+
+/*
+ * One more reference to something that came in as an argument. When that is (a
+ * part of) a global constant, which must never change, it is a copy instead.
+ */
+void *antro_own(void *value, int32_t tag) {
+    if (value != NULL && ANTRO_BLOCK(value)->count < 0) return copy_all(value, tag, 1);
+    antro_retain(value);
+    return value;
+}
+
+void antro_own_any(AntroAny *value) {
+    if (value->tag >= ANTRO_TAG_STR) value->bits = (int64_t) (intptr_t) antro_own((void *) (intptr_t) value->bits, (int32_t) value->tag);
+}
+
 /* Give back what a core kept for later. */
 void antro_leave_core(void) {
     for (int index = 0; index < CHUNK_SIZES; index++) {
@@ -803,6 +977,30 @@ int32_t antro_any_equal(const AntroAny *left, const AntroAny *right, int32_t str
     return left->bits == right->bits;
 }
 
+/* Values that are equal get the same number, whatever their types are. It is never negative. */
+int32_t antro_any_hash(const AntroAny *value) {
+    uint64_t hash = (uint64_t) value->bits;
+    if (is_floating(value->tag)) {
+        double number = any_double(value);
+        if (number >= -9007199254740992.0 && number <= 9007199254740992.0 && number == (double) (int64_t) number) {
+            hash = (uint64_t) (int64_t) number;
+        }
+    } else if (value->tag == ANTRO_TAG_STR && value->bits != 0) {
+        const AntroStr *text = (const AntroStr *) (intptr_t) value->bits;
+        hash = 14695981039346656037ULL;
+        for (int64_t index = 0; index < text->length; index++) hash = (hash ^ (uint8_t) text->data[index]) * 1099511628211ULL;
+    } else if (value->tag == ANTRO_TAG_ENUM && value->bits != 0) {
+        hash = (uint64_t) ((const AntroEnum *) (intptr_t) value->bits)->index;
+    } else if (value->tag > ANTRO_TAG_STR && value->bits != 0) {
+        antro_panic(error_text(str_format("a value of type %s cannot be a key", tag_name(value->tag))));
+        return 0;
+    }
+    hash ^= hash >> 33; /* @HINT: mix the high bits into the low ones, because a table only looks at a few */
+    hash *= 0xff51afd7ed558ccdULL;
+    hash ^= hash >> 33;
+    return (int32_t) (hash & 0x7fffffff);
+}
+
 /* operator: 0 `<`, 1 `<=`, 2 `>`, 3 `>=` */
 int32_t antro_any_compare(const AntroAny *left, const AntroAny *right, int32_t operator) {
     int order;
@@ -1001,6 +1199,34 @@ AntroArr *antro_arr_new(int32_t elementSize, int32_t elementTag, int64_t maximum
     array->capacity = length;
     array->data = new_elements(length, elementSize, elementTag);
     return array;
+}
+
+/* ============================
+   Values on the stack
+   ============================ */
+
+/*
+ * @INFO: The compiler has worked out that these never leave their function. They
+ * look like any other value, with a count that says that nobody frees them. The
+ * code that makes them is in `LlvmIRComposer.generateStackBlock`, which has to
+ * agree with these offsets.
+ */
+_Static_assert(sizeof(AntroBlock) == (ANTRO_ACTORS ? 40 : 16), "the header of a block");
+_Static_assert(offsetof(AntroBlock, count) == sizeof(AntroBlock) - 8, "the count");
+_Static_assert(offsetof(AntroBlock, size) == sizeof(AntroBlock) - 16, "the size");
+_Static_assert(offsetof(AntroBlock, elementTag) == sizeof(AntroBlock) - 2, "the tag of the elements");
+_Static_assert(sizeof(AntroArr) == 40 && offsetof(AntroArr, data) == 32 && offsetof(AntroArr, elementSize) == 24, "an array");
+
+/* The function ends, so let go of what a value on its stack holds. */
+void antro_stack_drop(void *value) {
+    if (value == NULL) return;
+    AntroBlock *block = ANTRO_BLOCK(value);
+    if (block->kind == ANTRO_KIND_ARR) {
+        AntroArr *array = value;
+        antro_visit(ANTRO_BLOCK(array->data), array->data, 0, array->length * array->elementSize, drop_reference, NULL);
+    } else {
+        antro_visit(block, value, 0, block->size, drop_reference, NULL);
+    }
 }
 
 /* Give an array more room. The old elements stay as they are when an actor may have to go back to them. */

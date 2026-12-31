@@ -1,0 +1,12 @@
+# mode: dev
+# expect: a function that is a value cannot use the `self` of an actor
+require: "sys.module/io";
+require: "errors.module";
+require: "actors.module";
+trait Thing { go (x .int) .fn(void) .int };
+impl Box on Thing, Actor { init (void) void { priv |> n .int = 1; } publ |> self&: go (x .int) .fn(void) .int { retn def (void) .int { retn self:n; }; }; };
+begin: (void) void
+  const b .Thing = call: Box::spawn();
+  const f = call: b::go(1);
+  call: print(call: f());
+end;

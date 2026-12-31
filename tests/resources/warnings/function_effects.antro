@@ -1,0 +1,7 @@
+# mode: dev
+# expect: this function is used as a value and does I/O, but is not marked for it
+require: "sys.module/io";
+begin: (void)
+  const say = def (text .str) void { call: print(text); };
+  call: say("a");
+end;

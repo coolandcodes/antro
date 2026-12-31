@@ -42,6 +42,7 @@ public final class RuntimeLibrary {
         Map.entry(".long", TypePiece.LONG),
         Map.entry(".double", TypePiece.DOUBLE),
         Map.entry(".Err", TypePiece.ERROR),
+        Map.entry(".int[]", TypePiece.array(TypePiece.INT, -1)),
         Map.entry(".str[]", TypePiece.array(TypePiece.STRING, -1)),
         Map.entry(".Err[]", TypePiece.array(TypePiece.ERROR, -1))
     );

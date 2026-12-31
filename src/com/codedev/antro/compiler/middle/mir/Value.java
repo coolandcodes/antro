@@ -89,8 +89,8 @@ public sealed interface Value {
         }
     }
 
-    /** The place of a global constant. */
-    record Global(BasicTypeSymbol symbol, MirType content) implements Value {
+    /** The place of a global constant. No other one in the program has the same name. */
+    record Global(BasicTypeSymbol symbol, MirType content, String name) implements Value {
         @Override
         public MirType type() {
             return MirType.POINTER;
@@ -99,6 +99,19 @@ public sealed interface Value {
         @Override
         public String toString() {
             return "@" + symbol.getName();
+        }
+    }
+
+    /** A function as a value, when it needs no environment. It is part of the program, like a string. */
+    record FunctionObject(String name) implements Value {
+        @Override
+        public MirType type() {
+            return MirType.POINTER;
+        }
+
+        @Override
+        public String toString() {
+            return "function " + name;
         }
     }
 

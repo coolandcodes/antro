@@ -26,6 +26,7 @@ public class ComplexTypeSymbol extends Symbol {
     // @INFO: Set when this is a copy of a generic type
     private GenericSymbol origin = null;
     private List<TypePiece> typeArguments = List.of();
+    private String home = null;
 
     public ComplexTypeSymbol(String name, Symbol.Kind kind, String fileName) {
         super(name, kind, null);
@@ -69,6 +70,19 @@ public class ComplexTypeSymbol extends Symbol {
 
     public List<TypePiece> getTypeArguments() {
         return typeArguments;
+    }
+
+    /** @param home for a type inside a function: that function, and where in it the type is. */
+    public void setHome(String home) {
+        this.home = home;
+    }
+
+    /** A name that no other type in the program has. It only changes when the source does. */
+    public String getUniqueName() {
+        String place = fileName + ":" + (home == null ? "" : home + "/");
+        if (origin == null) return place + name;
+        return origin.getUnit().getFileName() + ":" + origin.getHome() + origin.getName() + "<"
+            + String.join(", ", typeArguments.stream().map(TypePiece::getUniqueName).toList()) + ">";
     }
 
     public String getFileName() {

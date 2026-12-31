@@ -1,0 +1,6 @@
+# mode: dev
+# expect: `scores` is a `const`, so what is inside it should not change
+begin: (void)
+  const scores .int[] = @{ 1, 2 };
+  call: scores::push(3);
+end;

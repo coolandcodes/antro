@@ -1,0 +1,28 @@
+@{text 0++, b}
+text 0++
+0
+@{n0, x}
+in0
+text 0++!
+@{text 0++!, few 0, few 0+, few 0++, few 0+++}
+few 0+++
+@{text 0++!, many 0, many 0+, many 0++, many 0+++}
+@{text 1++, b}
+text 1++
+1
+@{n1, x}
+in1
+text 1++!
+@{text 1++!, few 1, few 1+, few 1++, few 1+++}
+few 1+++
+@{text 1++!, many 1, many 1+, many 1++, many 1+++}
+@{text 2++, b}
+text 2++
+2
+@{n2, x}
+in2
+text 2++!
+@{text 2++!, few 2, few 2+, few 2++, few 2+++}
+few 2+++
+@{text 2++!, many 2, many 2+, many 2++, many 2+++}
+exit 0

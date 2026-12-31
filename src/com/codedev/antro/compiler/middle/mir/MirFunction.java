@@ -25,9 +25,12 @@ public final class MirFunction {
     private final SemanticModel.FunctionBody source;
     private List<BasicBlock> blocks = new ArrayList<>();
     private final List<Value.Slot> slots = new ArrayList<>();
+    private final Set<Value> texts = new HashSet<>();
     private final Set<Value> neverNull = new HashSet<>();
     private final List<List<Position>> sequences = new ArrayList<>();
+    private int stackArea = 0;
     private boolean isExported = false;
+    private boolean isShared = false;
     private int nextId = 0;
 
     /**
@@ -50,6 +53,11 @@ public final class MirFunction {
     }
 
     /** Values that the types already prove to be not null. */
+    /** Values that are sure to be strings (or null), and variables that hold one. */
+    public Set<Value> getTexts() {
+        return texts;
+    }
+
     public Set<Value> getNeverNull() {
         return neverNull;
     }
@@ -84,6 +92,24 @@ public final class MirFunction {
 
     public List<Value.Slot> getSlots() {
         return slots;
+    }
+
+    /** How many bytes the function needs for arrays and structs on its stack. */
+    public int getStackArea() {
+        return stackArea;
+    }
+
+    public void setStackArea(int size) {
+        this.stackArea = size;
+    }
+
+    /** Whether every part of the program that uses the function has its own copy; the linker keeps one of them. */
+    public boolean isShared() {
+        return isShared;
+    }
+
+    public void markShared() {
+        isShared = true;
     }
 
     /** Whether the C runtime can call the function, so that it must stay. */

@@ -1,5 +1,6 @@
 package com.codedev.antro.compiler.frontend.typing;
 
+import java.util.List;
 import java.util.Objects;
 
 import com.codedev.antro.compiler.frontend.ast.support.ComplexTypeSymbol;
@@ -29,6 +30,7 @@ public final class TypePiece {
 
         ERROR_CONTEXT("error context"), VOID("void"),
         ANY(".any"), ANY_NUMBER(".anynumber"), ANY_POINTER(".anypointer"), ANY_STRUCT(".anystruct"), ANY_ARRAY(".anyarray"),
+        FUNCTION(".fn"),
         UNKNOWN("unknown");
 
         private final String title;
@@ -43,13 +45,28 @@ public final class TypePiece {
     private final long maximumSize;
     private final ComplexTypeSymbol declaration;
     private final boolean nullable;
+    private final Signature signature;
+
+    /**
+     * What it takes to call a function that is a value.
+     *
+     * @param effectful whether the function may do I/O, which is written as `<%IO> .fn(...)`.
+     */
+    public record Signature(List<TypePiece> parameters, TypePiece result, boolean ejects, boolean effectful) {}
 
     private TypePiece(Kind kind, TypePiece elementType, long maximumSize, ComplexTypeSymbol declaration, boolean nullable) {
+        this(kind, elementType, maximumSize, declaration, nullable, null);
+    }
+
+    private TypePiece(
+        Kind kind, TypePiece elementType, long maximumSize, ComplexTypeSymbol declaration, boolean nullable, Signature signature
+    ) {
         this.kind = Objects.requireNonNull(kind, "Error: type kind is null");
         this.elementType = elementType;
         this.maximumSize = maximumSize;
         this.declaration = declaration;
         this.nullable = nullable;
+        this.signature = signature;
     }
 
     private static TypePiece basic(Kind kind) {
@@ -93,11 +110,27 @@ public final class TypePiece {
         return new TypePiece(Kind.ENUM, null, -1, declaration, false);
     }
 
+    public static TypePiece function(List<TypePiece> parameters, TypePiece result, boolean ejects, boolean effectful) {
+        return new TypePiece(Kind.FUNCTION, null, -1, null, false, new Signature(List.copyOf(parameters), result, ejects, effectful));
+    }
+
     /**
      * The same type written with a leading `&`, which can also hold null.
      */
     public TypePiece asNullable() {
-        return new TypePiece(kind, elementType, maximumSize, declaration, true);
+        return new TypePiece(kind, elementType, maximumSize, declaration, true, signature);
+    }
+
+    /** What is needed to call a value of this type; null when it is not a function. */
+    public Signature getSignature() {
+        return signature;
+    }
+
+    /** Whether a function of the other type can be used where this type is wanted, apart from null. */
+    public boolean canStandFor(TypePiece that) {
+        return kind == Kind.FUNCTION && that.kind == Kind.FUNCTION
+            && signature.parameters.equals(that.signature.parameters) && signature.result.equals(that.signature.result)
+            && signature.ejects == that.signature.ejects && (signature.effectful || !that.signature.effectful);
     }
 
     public Kind getKind() {
@@ -204,25 +237,42 @@ public final class TypePiece {
             && declaration == that.declaration
             && nullable == that.nullable
             && maximumSize == that.maximumSize
+            && Objects.equals(signature, that.signature)
             && Objects.equals(elementType, that.elementType);
     }
 
     /** Whether both are the same type apart from one of them allowing null. */
     public boolean isSameApartFromNull(TypePiece that) {
-        return kind == that.kind && declaration == that.declaration && maximumSize == that.maximumSize
+        return kind == that.kind && declaration == that.declaration && maximumSize == that.maximumSize && Objects.equals(signature, that.signature)
             && Objects.equals(elementType, that.elementType);
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(kind, elementType, System.identityHashCode(declaration), nullable, maximumSize);
+        return Objects.hash(kind, elementType, System.identityHashCode(declaration), nullable, maximumSize, signature);
+    }
+
+    /** The same as `toString`, with names that no other type in the program has. */
+    public String getUniqueName() {
+        String text = switch (kind) {
+            case ARRAY -> "(" + elementType.getUniqueName() + ")" + (maximumSize < 0 ? "[]" : "[=" + maximumSize + "]");
+            case STRUCT, ENUM -> declaration.getUniqueName();
+            case FUNCTION -> (signature.effectful ? "<%IO> " : "") + ".fn("
+                + String.join(", ", signature.parameters.stream().map(TypePiece::getUniqueName).toList())
+                + ") " + signature.result.getUniqueName() + (signature.ejects ? " ->> .Err" : "");
+            default -> kind.title;
+        };
+        return nullable ? "&" + text : text;
     }
 
     @Override
     public String toString() {
         String text = switch (kind) {
-            case ARRAY -> elementType + (maximumSize < 0 ? "[]" : "[=" + maximumSize + "]");
+            case ARRAY -> (elementType.is(Kind.FUNCTION) ? "(" + elementType + ")" : elementType) + (maximumSize < 0 ? "[]" : "[=" + maximumSize + "]");
             case STRUCT, ENUM -> "." + declaration.getName();
+            case FUNCTION -> (signature.effectful ? "<%IO> " : "") + ".fn("
+                + (signature.parameters.isEmpty() ? "void" : String.join(", ", signature.parameters.stream().map(TypePiece::toString).toList()))
+                + ") " + signature.result + (signature.ejects ? " ->> .Err" : "");
             default -> kind.title;
         };
         return nullable ? "&" + text : text;

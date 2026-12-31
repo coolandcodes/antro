@@ -1,0 +1,11 @@
+# mode: dev
+# expect: `a` was moved on line 9, so it should not be used here
+require: "sys.module/io";
+struct Box { text .str };
+def: change(box .Box) void { box:text = "x"; };
+def: deeper(box .Box) void { call: change(box); };
+
+begin: (void)
+  const a = Box[text = "a"]; const b = a;
+  call: print(a:text + b:text);
+end;

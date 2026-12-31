@@ -1,0 +1,8 @@
+# mode: dev
+# expect: this function is used as a value and does I/O, but is not marked for it
+require: "sys.module/io";
+begin: (void) void
+  var x = "a";
+  var f () void { call: print(x); }
+  call: f();
+end;

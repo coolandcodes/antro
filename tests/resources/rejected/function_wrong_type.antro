@@ -1,0 +1,9 @@
+# mode: dev
+# expect: argument 1 is `.fn(.int) .int`, but this value is `.fn(.int) .str`
+require: "sys.module/io";
+require: "errors.module";
+def: twice(f .fn(.int) .int) .int { retn call: f(call: f(1)); };
+def: half(x .int) .str { retn "a"; };
+begin: (void) void
+  call: print(call: twice(half));
+end;

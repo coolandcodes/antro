@@ -88,6 +88,7 @@ final class Inliner {
         for (Value.Slot slot : callee.getSlots()) {
             Value.Slot copy = caller.newSlot(slot.content(), slot.name(), slot.symbol());
             values.put(slot, copy);
+            if (callee.getTexts().contains(slot)) caller.getTexts().add(copy);
             block.getInstructions().add(new Instruction.Store(new Value.Constant(slot.content(), null), copy, null));
         }
         Value.Slot result = call.result() == null ? null : caller.newSlot(call.returnType(), "inlined", null);
@@ -100,6 +101,7 @@ final class Inliner {
                 Value.Temp copy = caller.newTemp(instruction.result().type());
                 values.put(instruction.result(), copy);
                 if (callee.getNeverNull().contains(instruction.result())) caller.getNeverNull().add(copy);
+                if (callee.getTexts().contains(instruction.result())) caller.getTexts().add(copy);
             }
         }
 

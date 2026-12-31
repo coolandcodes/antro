@@ -44,6 +44,7 @@ public final class MirPrinter {
             case Instruction.Compare i -> "is " + i.operator().name().toLowerCase();
             case Instruction.Cast i -> i.operator().name().toLowerCase() + " to " + i.result().type();
             case Instruction.Call i -> "call " + i.callee();
+            case Instruction.CallValue i -> "call value";
             case Instruction.FieldAddress i -> "field " + i.position() + " of " + i.layout().name() + " at";
             case Instruction.Insert i -> "insert " + i.position();
             case Instruction.Extract i -> "extract " + i.position();
