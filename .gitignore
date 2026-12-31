@@ -184,6 +184,8 @@ Network Trash Folder
 Temporary Items
 .apdisk
 
+# Extra
+.run_command.local
 
 # Eclipse m2e generated files
 # Eclipse Core
